@@ -32,25 +32,20 @@
   white-space: nowrap;
 }
 
-.brand-sub {
-  color: var(--muted);
-  font-weight: 460;
-}
-
 .brand-mark {
   display: grid;
   flex: none;
   place-items: center;
   width: 34px;
   height: 34px;
-  border-radius: 50%;
-  background: var(--action);
+  border-radius: 10px;
+  background: #15161a;
   color: #fff;
 }
 
 .brand-mark svg {
-  width: 19px;
-  height: 19px;
+  width: 27px;
+  height: 27px;
 }
 
 .mainnav {
@@ -331,8 +326,7 @@ main {
 }
 
 @media (max-width: 1180px) {
-  .top-status span:not(.status-dot),
-  .brand-sub {
+  .top-status span:not(.status-dot) {
     display: none;
   }
   .nav-link {
@@ -350,7 +344,6 @@ main {
   .appbar {
     grid-template-columns: 1fr auto;
   }
-  .brand-sub,
   .top-status span:not(.status-dot) {
     display: inline;
   }

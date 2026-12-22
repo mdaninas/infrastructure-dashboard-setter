@@ -333,3 +333,13 @@ textarea.chat-input {
     font-size: 16px;
   }
 }
+
+.avatar.ai {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  background: #15161a;
+  color: #fff;
+}

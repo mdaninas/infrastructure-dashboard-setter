@@ -127,9 +127,9 @@ function newChat() {
 function brand() {
   return el(
     'a',
-    { class: 'brand', href: '#instances', 'aria-label': 'LLM Dashboard' },
+    { class: 'brand', href: '#instances', 'aria-label': 'LMV' },
     el('span', { class: 'brand-mark' }, icon('brand', 21)),
-    el('span', {}, 'LLM', el('span', { class: 'brand-sub' }, ' Dashboard'))
+    el('span', {}, 'LMV')
   );
 }
 function paintHistory() {
@@ -276,7 +276,7 @@ async function renderPage() {
   const { page, id, vm, speech, target } = current();
   const [, , glyph] = nav.find(([key]) => key === page);
   const label = speech ? 'Transkripsi suara' : nav.find(([key]) => key === page)[1];
-  document.title = label + ' · ' + (auth.app_name || 'LLM Dashboard');
+  document.title = auth.app_name || 'LMV';
   // Chat and monitoring open from another page, so that page stays marked.
   const parent = vm ? 'llm' : page === 'chat' ? 'providers' : page === 'monitor' ? 'instances' : page;
   for (const a of document.querySelectorAll('.appbar [data-page], .mainnav [data-page]')) {

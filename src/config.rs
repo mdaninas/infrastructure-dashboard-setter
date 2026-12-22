@@ -80,7 +80,7 @@ impl Config {
         }
 
         Config {
-            app_name: s("APP_NAME", "LLM Test Dashboard"),
+            app_name: s("APP_NAME", "LMV"),
             bind: s("BIND", "127.0.0.1:8080"),
             data_dir,
             app_password: s("APP_PASSWORD", ""),

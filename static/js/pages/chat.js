@@ -398,7 +398,7 @@ export async function chatPage(view, ctx) {
       el(
         'div',
         { class: 'message-title' },
-        el('span', { class: 'avatar' }, icon(user ? 'chat' : 'brand', 14)),
+        el('span', { class: 'avatar' + (user ? '' : ' ai') }, icon(user ? 'chat' : 'brand', user ? 14 : 24)),
         title
       ),
       formatted(m)
