@@ -317,7 +317,7 @@
 }
 
 .top-status[data-state='online'] .status-dot {
-  background: var(--accent);
+  background: var(--ok);
 }
 
 .topbar .btn.icon-only {

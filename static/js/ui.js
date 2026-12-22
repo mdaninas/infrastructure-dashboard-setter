@@ -187,14 +187,17 @@ export function dialog(title, ...children) {
   modal.showModal();
   return modal;
 }
-export function table(headers, rows, none = 'Belum ada data.') {
+// Stacked tables turn each row into a labelled block on narrow screens. Explicit roles
+// keep the table semantics that browsers drop when CSS changes display.
+export function table(headers, rows, none = 'Belum ada data.', stacked = false) {
+  const role = (name) => (stacked ? { role: name } : {});
   if (!rows.length) return empty(none);
   return el(
     'div',
-    { class: 'table-scroll' },
+    { class: 'table-scroll' + (stacked ? ' stacked' : '') },
     el(
       'table',
-      {},
+      role('table'),
       el(
         'thead',
         {},
@@ -206,12 +209,14 @@ export function table(headers, rows, none = 'Belum ada data.') {
       ),
       el(
         'tbody',
-        {},
+        role('rowgroup'),
         rows.map((row) =>
           el(
             'tr',
-            {},
-            row.map((cell) => el('td', {}, cell))
+            role('row'),
+            row.map((cell, i) =>
+              el('td', stacked ? { role: 'cell', 'data-label': headers[i] } : {}, cell)
+            )
           )
         )
       )
@@ -225,6 +230,13 @@ export function download(name, value, mime) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+// ready/running are live, off states are neutral, failures are bad, anything else is in progress.
+export function statusPill(status, label, ...before) {
+  const tone = ['ready', 'RUNNING'].includes(status) ? ' live'
+    : ['stopped', 'TERMINATED', 'SUSPENDED'].includes(status) ? ''
+    : status === 'failed' ? ' bad' : ' busy';
+  return el('span', { class: 'pill' + tone, title: status }, before, label || status);
 }
 export const mark = (value) => el('span', { class: 'pill' }, String(value ?? '—'));
 export function httpLink(value, label) {

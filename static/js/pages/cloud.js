@@ -1,4 +1,4 @@
-import { api, button, dialog, el, field, group, icon, idPath, notify, opt, store } from '../ui.js';
+import { api, button, dialog, el, field, group, icon, idPath, notify, opt, statusPill, store } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { cloudAccess, showGoogleResult } from './cloud-access.js';
 import { cloudProject } from './cloud-project.js';
@@ -32,9 +32,8 @@ export function cloudModels(ctx) {
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
 
   function present(row, presets) {
-    const status = el('span', { class: 'pill' + (row.status === 'ready' ? ' live' : '') },
-      icon(({ ready: 'check', failed: 'alert', creating: 'clock', deleting: 'clock' })[row.status] || 'clock', 13),
-      statuses[row.status] || row.status);
+    const status = statusPill(row.status, statuses[row.status],
+      icon(({ ready: 'check', failed: 'alert' })[row.status] || 'clock', 13));
     const actions = group();
     if (row.status === 'ready' && row.provider_id)
       actions.append(button('Pakai di Chat', 'chat', () => useCloudModel(row.provider_id, row.model), 'small primary'));

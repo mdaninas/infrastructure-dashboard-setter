@@ -25,6 +25,10 @@
   --brand-ink: #fff;
   --bad: #ab2029;
   --bad-bg: #fff0f0;
+  --ok: #17663a;
+  --ok-bg: #e9f7ee;
+  --busy: #7d4e00;
+  --busy-bg: #fff5dc;
   --warn: #fff0f0;
   --shadow: 0 2px 5px rgb(0 0 0 / 3%);
   font-family: 'Geist', 'Segoe UI', sans-serif;
@@ -47,6 +51,10 @@
   --accent-bg: #341a1b;
   --bad: #ff858b;
   --bad-bg: #321719;
+  --ok: #6fd896;
+  --ok-bg: #15291c;
+  --busy: #f0bd62;
+  --busy-bg: #2e2412;
   --warn: #361b1c;
   --shadow: 0 4px 16px rgb(0 0 0 / 12%);
 }
@@ -557,8 +565,16 @@ main:focus {
   white-space: nowrap;
 }
 .pill.live {
-  color: var(--accent);
-  background: var(--accent-bg);
+  color: var(--ok);
+  background: var(--ok-bg);
+}
+.pill.busy {
+  color: var(--busy);
+  background: var(--busy-bg);
+}
+.pill.bad {
+  color: var(--bad);
+  background: var(--bad-bg);
 }
 .dialog {
   width: min(565px, calc(100vw - 28px));
@@ -1100,6 +1116,39 @@ progress::-moz-progress-bar {
   }
   .server-grid .stack {
     gap: 12px;
+  }
+  .stacked :is(table, tbody) {
+    display: block;
+  }
+  .stacked thead {
+    display: none;
+  }
+  .stacked tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    align-items: center;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .stacked tr:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .stacked td {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+  }
+  .stacked td:nth-child(-n + 2) {
+    grid-column: auto;
+  }
+  .stacked td:nth-child(n + 3)::before {
+    content: attr(data-label);
+    color: var(--muted);
   }
 }
 @media (prefers-reduced-motion: reduce) {

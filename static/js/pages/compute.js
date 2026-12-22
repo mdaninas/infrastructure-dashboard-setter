@@ -1,4 +1,4 @@
-import { api, el, group, button, field, opt, dialog, idPath, notify, httpLink } from '../ui.js';
+import { api, el, group, button, field, opt, dialog, idPath, notify, httpLink, statusPill } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -125,7 +125,7 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
     const step = steps.indexOf(row.status);
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.name),
-        el('span', { class: 'pill' + (row.status === 'ready' ? ' live' : '') }, stages[row.status] || row.status)),
+        statusPill(row.status, stages[row.status])),
       el('p', { class: 'cloud-where' }, row.project, ' · ', row.zone, ' · ', row.machine, ' · ', row.disk + ' GB'),
       el('p', {}, row.model),
       row.task === 'vision' ? el('small', {}, 'Chat multimodal · Teks dan gambar') : null,

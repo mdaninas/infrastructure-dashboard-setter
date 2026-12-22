@@ -1,4 +1,4 @@
-import { api, button, el, group, heading, httpLink, icon, opt, store, table } from '../ui.js';
+import { api, button, el, group, heading, httpLink, icon, opt, statusPill, store, table } from '../ui.js';
 import { computeModels } from './compute.js';
 
 const statuses = {
@@ -42,11 +42,10 @@ export function instancesPage(view, ctx) {
       httpLink('https://console.cloud.google.com/compute/instancesDetail/zones/' +
         encodeURIComponent(vm.zone) + '/instances/' + encodeURIComponent(vm.name) + '?project=' +
         encodeURIComponent(current), vm.name),
-      el('span', { class: 'pill' + (vm.status === 'RUNNING' ? ' live' : ''), title: vm.status },
-        statuses[vm.status] || vm.status),
+      statusPill(vm.status, statuses[vm.status]),
       vm.machine, vm.zone,
       vm.created ? new Date(vm.created).toLocaleDateString('id-ID', { dateStyle: 'medium' }) : '—'
-    ]), list.length ? 'Tidak ada VM yang cocok dengan filter.' : 'Belum ada VM di project ini.'));
+    ]), list.length ? 'Tidak ada VM yang cocok dengan filter.' : 'Belum ada VM di project ini.', true));
   }
   async function load(id) {
     refresh.disabled = submit.disabled = project.disabled = true;
