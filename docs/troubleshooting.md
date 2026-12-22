@@ -1,0 +1,24 @@
+# Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| Direct Cloud Shell preview is unavailable | In a second Cloud Shell tab, run `curl -fsS http://127.0.0.1:8080/api/health`. Look for `"ok":true`. If the session ended, restart the launcher. If another app uses port 8080, use `--port 8081` and preview that port. |
+| SSH fails just after VM creation | Wait for Debian to finish booting, then retry. For connection diagnostics, run `gcloud compute ssh llm-dashboard --zone=asia-southeast2-a --troubleshoot` in Cloud Shell. |
+| VM preview is blank or unreachable | Check that the [SSH tunnel](host-on-vm.md#connect-over-ssh) is open and the preview port is 8080. On the VM, run `curl -fsS http://localhost/api/health`. If it returns `"ok":true`, repeat the [Caddy command for Web Preview](host-on-vm.md#cloud-shell-web-preview). |
+| SSH cannot forward port 8080 | Change `127.0.0.1:8080` to `127.0.0.1:8081` in the SSH command and choose port 8081 in Web Preview. Leave the VM destination at `127.0.0.1:80`. |
+| `curl: command not found` | Run `sudo apt-get update && sudo apt-get install -y curl ca-certificates`, then retry the installer. |
+| The checksum fails | Download the archive and its matching `.sha256` file from the same [release](https://github.com/mdaninas/infrastructure-dashboard-setter/releases) and verify again before extracting. |
+| The installer reports a missing `images.tar` | Choose the asset named `llm-dashboard-linux-amd64.tar.gz`. GitHub's *Source code* archives only contain source files. |
+| The private URL does not open | Keep the SSH tunnel running on your computer and open `http://localhost:18080`. If you change the local port, use that port in the browser too. |
+| HTTPS is unavailable | Check that the domain points to the VM's external IP and that TCP ports 80 and 443 are reachable. Check the Caddy logs below. |
+| Cloud Shell still asks to connect Google Cloud | In the Cloud Shell terminal, run `gcloud auth list` and check that an account is active. If none is, run `gcloud auth login`. Restart the launcher and click **Authorize** if Cloud Shell asks. |
+| The project list is empty | Check project read access. For OAuth, enable the [Cloud Resource Manager API](https://console.cloud.google.com/apis/library/cloudresourcemanager.googleapis.com) in the project that owns your OAuth client. You can also enter the project ID manually. |
+| The model is ready but Chat returns a permission error | Check the calling service account's Cloud Run Invoker role and, for OAuth, the user's token creation role. |
+
+To check the containers and their latest logs, run these commands on the VM.
+
+```bash
+cd ~/llm-dashboard
+sudo docker compose ps
+sudo docker compose logs --tail=50 app caddy
+```
