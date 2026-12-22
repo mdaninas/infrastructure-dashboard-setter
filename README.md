@@ -1,4 +1,4 @@
-# LLM Test Dashboard
+# <img src="static/img/brand.svg" width="40" height="40" align="absmiddle" alt=""> LMV
 
 Create VMs, deploy language models on Google Cloud, and chat with them from your browser. The dashboard runs in Google Cloud Shell or on a small CPU-only VM and saves conversations in SQLite.
 
