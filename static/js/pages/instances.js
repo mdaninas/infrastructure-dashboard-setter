@@ -1,4 +1,5 @@
 import { api, button, el, group, heading, icon, opt, statusPill, store, table } from '../ui.js';
+import { runningCost, stopLabel } from './compute.js';
 
 export const statuses = {
   RUNNING: 'Aktif', TERMINATED: 'Mati', STOPPING: 'Mematikan',
@@ -30,12 +31,16 @@ export function instancesPage(view, ctx) {
   const overview = el('section', { class: 'panel fleet', 'aria-label': 'Ringkasan VM' });
   // Deployments created here, by page. Undefined until loaded.
   const owned = {};
+  let machines = [];
   function drawOverview() {
     const tally = key => list.filter(vm => kind(vm) === key).length;
     const fact = (page, label) => el('div', {},
       el('dt', {}, el('a', { href: '#' + page }, label)),
       el('dd', {}, owned[page] ? owned[page].filter(row => row.status === 'ready').length + ' / ' + owned[page].length : '—',
         el('small', {}, page === 'llm' ? 'siap' : 'aktif')));
+    const prices = list.map(vm => runningCost(vm, machines));
+    const priced = prices.filter(n => n != null);
+    const unknown = prices.length - priced.length;
     // Running first, so the strip reads as a proportion.
     const order = ['live', 'busy', 'off'];
     const blocks = list.toSorted((a, b) => order.indexOf(kind(a)) - order.indexOf(kind(b)));
@@ -44,7 +49,11 @@ export function instancesPage(view, ctx) {
         el('p', { class: 'fleet-count' }, el('strong', {}, loaded ? tally('live') : '—'),
           loaded ? 'dari ' + list.length + ' VM aktif' : 'VM aktif'),
         el('dl', { class: 'fleet-facts' },
-          fact('native', 'Native VM'), fact('llm', 'LLM VM'))),
+          fact('native', 'Native VM'), fact('llm', 'LLM VM'),
+          el('div', {}, el('dt', {}, 'Perkiraan biaya'),
+            el('dd', { title: 'Perkiraan dari tarif lokal, termasuk disk VM yang mati. Belum termasuk transfer data dan pajak.' },
+              priced.length ? 'US$' + priced.reduce((a, b) => a + b, 0).toFixed(3) : loaded && !list.length ? 'US$0' : '—',
+              el('small', {}, '/jam' + (priced.length && unknown ? ' · ' + unknown + ' VM belum dihitung' : '')))))),
       el('div', { class: 'fleet-strip', role: 'img', 'aria-label': loaded
         ? tally('live') + ' aktif, ' + tally('busy') + ' dalam proses, ' + tally('off') + ' mati' : 'Memuat daftar VM' },
         blocks.length ? blocks.map(vm => el('span', { class: kind(vm), title: vm.name + ' · ' + (statuses[vm.status] || vm.status) }))
@@ -66,9 +75,16 @@ export function instancesPage(view, ctx) {
   async function loadOwned() {
     await Promise.all([['native', '/cloud/native-vms'], ['llm', '/cloud/vms']].map(async ([page, route]) => {
       try {
-        owned[page] = (await api(route, { signal })).deployments;
+        const data = await api(route, { signal });
+        owned[page] = data.deployments;
+        if (page === 'native') machines = data.options;
       } catch { /* The page for that type shows the error. */ }
     }));
+  }
+  function price(vm) {
+    const cost = runningCost(vm, machines);
+    return cost == null ? '—' : el('span', { title: 'Perkiraan dari tarif lokal. Tagihan Google bisa berbeda.' },
+      'US$' + cost.toFixed(3) + '/jam', kind(vm) === 'off' ? el('small', { class: 'option-note' }, 'Disk saja') : null);
   }
   function draw() {
     const term = search.value.trim().toLowerCase();
@@ -87,11 +103,12 @@ export function instancesPage(view, ctx) {
       tab.setAttribute('aria-pressed', String(filter === key));
       return tab;
     }));
-    rows.replaceChildren(table(['Nama VM', 'Status', 'Jenis', 'Tipe mesin', 'Zona', 'Dibuat'], shown.map(vm => [
+    rows.replaceChildren(table(['Nama VM', 'Status', 'Jenis', 'Tipe mesin', 'Biaya', 'Zona', 'Dibuat'], shown.map(vm => [
       el('a', { href: '#monitor/' + [current, vm.zone, vm.name].map(encodeURIComponent).join('/'),
         title: 'Pantau ' + vm.name }, vm.name),
-      statusPill(vm.status, statuses[vm.status]),
-      type(vm), vm.machine, vm.zone,
+      el('div', {}, statusPill(vm.status, statuses[vm.status]), kind(vm) !== 'off' && stopLabel(vm.started, vm.max_run, vm.deletes)
+        ? el('small', { class: 'option-note' }, stopLabel(vm.started, vm.max_run, vm.deletes)) : null),
+      type(vm), vm.machine, price(vm), vm.zone,
       vm.created ? new Date(vm.created).toLocaleDateString('id-ID', { dateStyle: 'medium' }) : '—'
     ]), list.length ? 'Tidak ada VM yang cocok dengan filter.' : 'Belum ada VM di project ini.', true));
   }

@@ -51,10 +51,24 @@ fn summarize(vm: &Value) -> ApiResult<Value> {
             .filter(|s| !s.is_empty())
             .ok_or_else(invalid)
     };
+    let items = |key: &str| vm[key].as_array().into_iter().flatten();
     Ok(json!({
         "name": last("name")?, "zone": last("zone")?,
         "machine": last("machineType")?, "status": last("status")?,
-        "created": vm["creationTimestamp"].as_str()
+        "created": vm["creationTimestamp"].as_str(),
+        "started": vm["lastStartTimestamp"].as_str(),
+        "max_run": crate::compute::run_limit(vm),
+        "deletes": vm["scheduling"]["instanceTerminationAction"] == "DELETE",
+        // The rest is only used to estimate the cost.
+        "spot": vm["scheduling"]["provisioningModel"] == "SPOT" || vm["scheduling"]["preemptible"] == true,
+        "disk_gb": items("disks").filter_map(|d| {
+            d["diskSizeGb"].as_u64().or_else(|| d["diskSizeGb"].as_str()?.parse().ok())
+        }).sum::<u64>(),
+        "public_ip": items("networkInterfaces").any(|n| n["accessConfigs"].as_array()
+            .is_some_and(|a| a.iter().any(|c| c["natIP"].is_string()))),
+        "gpus": items("guestAccelerators").map(|g| format!("{} {}", g["acceleratorCount"],
+            g["acceleratorType"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()))
+            .collect::<Vec<_>>()
     }))
 }
 
@@ -68,7 +82,7 @@ async fn from_shell(project: &str) -> ApiResult<Vec<Value>> {
         "--quiet",
         "--project",
         project,
-        "--format=json(name,zone,machineType,status,creationTimestamp)",
+        "--format=json(name,zone,machineType,status,creationTimestamp,lastStartTimestamp,scheduling,disks,networkInterfaces,guestAccelerators)",
     ])
     .env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
     .kill_on_drop(true)
@@ -113,7 +127,7 @@ async fn from_compute(st: &Shared, project: &str) -> ApiResult<Vec<Value>> {
     loop {
         url.query_pairs_mut().clear().append_pair(
             "fields",
-            "nextPageToken,items/*/instances(name,zone,machineType,status,creationTimestamp)",
+            "nextPageToken,items/*/instances(name,zone,machineType,status,creationTimestamp,lastStartTimestamp,scheduling,disks/diskSizeGb,networkInterfaces/accessConfigs/natIP,guestAccelerators)",
         );
         if !page.is_empty() {
             url.query_pairs_mut().append_pair("pageToken", &page);
@@ -187,11 +201,16 @@ mod tests {
     fn only_returns_inventory_fields() {
         let vm = json!({"name":"demo","zone":"zones/asia-southeast2-a",
             "machineType":"machineTypes/e2-medium","status":"TERMINATED",
+            "scheduling":{"maxRunDuration":{"seconds":"7200"},"instanceTerminationAction":"STOP"},
+            "disks":[{"diskSizeGb":"10","source":"private"},{"diskSizeGb":"20"}],
+            "guestAccelerators":[{"acceleratorCount":1,"acceleratorType":"zones/z/acceleratorTypes/nvidia-tesla-t4"}],
             "metadata":{"items":["private"]},"networkInterfaces":[{"networkIP":"private"}]});
         assert_eq!(
             summarize(&vm).unwrap(),
             json!({"name":"demo", "zone":"asia-southeast2-a",
-            "machine":"e2-medium", "status":"TERMINATED", "created":null})
+            "machine":"e2-medium", "status":"TERMINATED", "created":null, "started":null,
+            "max_run":7200, "deletes":false, "spot":false, "disk_gb":30, "public_ip":false,
+            "gpus":["1 nvidia-tesla-t4"]})
         );
         assert!(summarize(&json!({})).is_err());
     }

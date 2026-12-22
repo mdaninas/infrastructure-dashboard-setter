@@ -28,7 +28,8 @@ Start the [Cloud Shell dashboard](../README.md#google-cloud-quickstart) in stand
    - Select **Ajukan kenaikan kuota** to request additional GPUs or **Status pengajuan** to review the latest request. You can open this dialog even while prices are unavailable. [See the steps below](#request-gpu-quota).
 3. In Cloud Shell, check the project and account, confirm the cost and click **Buat VM dan deploy**. The server checks the model and spec again before queuing creation and enabling the Compute Engine and IAP APIs. The card shows installation, download and server readiness. Status refreshes every three seconds during deployment.
 4. Choose **Buka Chat** on the VM card once the model is ready. The chat uses that VM's deployed model automatically. **Chat baru** starts another conversation on the same VM. Each deployment has separate history and drafts, even when two VMs run the same model. **Riwayat chat** opens saved conversations on a stopped VM. Export any conversations you want to keep before deleting the VM. Restart the dashboard with the same account, project and database to resume monitoring.
-5. **Matikan** stops compute charges after shutdown. Disk charges continue. **Nyalakan** restarts the VM using cached weights. **Hapus VM** requires typing the name and deletes the VM, boot disk, dedicated firewall rule and provider. It leaves the project APIs enabled.
+5. The form limits each run to 8 hours unless you choose otherwise. See [Stop a VM automatically](dashboard.md#stop-a-vm-automatically).
+6. **Matikan** stops compute charges after shutdown. Disk charges continue. **Nyalakan** restarts the VM using cached weights. **Hapus VM** requires typing the name and deletes the VM, boot disk, dedicated firewall rule and provider. It leaves the project APIs enabled.
 
 > [!IMPORTANT]
 > Closing Cloud Shell, signing out, or seeing **Gagal** does not stop a running VM. Check the inventory and delete unwanted resources. Keep the dashboard database until cleanup is complete. If installation fails, check outbound internet access and disk space, then stop and start to rerun the startup script. **Coba lagi** retries creation or checks an existing VM without resetting its disk.
@@ -45,6 +46,15 @@ Start the [Cloud Shell dashboard](../README.md#google-cloud-quickstart) in stand
 - The planner supports standard `model*.safetensors` weights or one main GGUF with an optional matching projector. Private repositories, custom Python code, split GGUF, projectors from other repositories and multi-GPU deployments are unsupported. A matching size or Hub task cannot guarantee runtime compatibility, a chat template, sufficient memory, quota or [zonal capacity](https://docs.cloud.google.com/compute/docs/regions-zones/gpu-regions-zones).
 
 **Images and voice.** In a compatible chat, paste an image with **Ctrl+V** or choose **Lampirkan gambar**. Review the preview before sending. **Dikte** inserts editable Indonesian text at the cursor. It requires microphone access on HTTPS or localhost and a browser with [speech recognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition). The browser may use a remote speech service. For transcription on your own Whisper VM, open **Transkripsi suara** on its card. Stopping a recording sends up to two minutes of audio through IAP to that VM.
+
+### Use the model from another app
+
+Select **Pakai lewat API** on a ready VM card. The model speaks the OpenAI API at `/v1/chat/completions`, or `/v1/audio/transcriptions` for Whisper, plus `/v1/models`.
+
+1. Run the displayed `gcloud compute start-iap-tunnel` command on the computer that will call the model, and leave it running. It needs the [gcloud CLI](https://docs.cloud.google.com/sdk/docs/install) and an account that can [open IAP tunnels](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding) to the VM.
+2. In your app, set the base URL `http://localhost:11435/v1`, the model ID and the API key. The dashboard sends the key to your browser only when you select **Tampilkan kunci** or copy it.
+
+The key belongs to one VM and does not change until you delete it. Port 11435 accepts traffic only from IAP, so the key alone gives no access. Anyone signed in to the dashboard can read it. The tunnel is for development and small workloads, not a public endpoint.
 
 ### Request GPU quota
 

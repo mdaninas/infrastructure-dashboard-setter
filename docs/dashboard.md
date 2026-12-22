@@ -19,6 +19,8 @@ Usage rings on **Server** turn amber at 75% and red at 90%. On phones, the navig
 
 The dashboard opens on **Daftar VM** (VM list). The summary shows how many VMs are active, with one colored block per VM. Next to it are the running **Native VM** and ready **LLM VM** counts, which link to their pages. A dash means that the data has not loaded.
 
+**Perkiraan biaya** adds up the estimated hourly cost of the listed VMs, and the **Biaya** column shows it per VM. A stopped VM counts only its disk. The estimate uses the dashboard's built-in regional rates and assumes balanced disks, so your bill can differ. It excludes data transfer, discounts and taxes. A dash marks a VM that the dashboard cannot price: Spot VMs, other machine types and regions, and N1 machines without exactly one T4.
+
 The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter with **Aktif**, **Proses** or **Mati**, or select a VM name to [monitor it](#monitor-a-vm). The **Jenis** (type) column marks VMs created by this dashboard as **Native VM** or **LLM VM** and links to the page that controls them. Other VMs are listed as **Lainnya** and are view-only. The list updates every 15 seconds while the page is open, or select **Segarkan**.
 
 - In Cloud Shell, the launcher reads the [project selected in the console](https://docs.cloud.google.com/shell/docs/how-cloud-shell-works) at startup. It uses [gcloud compute instances list](https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/list) under your authorized Cloud Shell account. Restart the launcher after switching projects. People signed in to this dashboard can see that inventory.
@@ -52,14 +54,24 @@ Deleting a VM keeps the service account because other VMs can use it. When no VM
 
 The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/custom-metrics/reading-metrics). If the API is off, a Cloud Shell dashboard offers **Aktifkan Cloud Monitoring API** and asks for confirmation. The account needs `compute.instances.get`, `monitoring.timeSeries.list` and `serviceusage.services.use`. Reads are [free for the first 1 million time series per billing account](https://cloud.google.com/products/observability/pricing). Each refresh returns at most 10.
 
+## Stop a VM automatically
+
+**Mati otomatis setelah menyala** in both VM forms limits how long a VM runs, from 1 hour to 7 days. The default is 8 hours for **LLM VM** and no limit for **Native VM**. Google enforces it with [`--max-run-duration`](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime), so it works while the dashboard and Cloud Shell are closed.
+
+- The VM stops even while it is in use. Its disk stays and is still billed.
+- The countdown restarts each time the VM starts. **Nyalakan** lets you pick a different limit first.
+- Google changes the limit only on a stopped VM. To extend a running VM, stop it and start it with a new limit.
+- The VM card and **Daftar VM** show the stop time, including limits set in the Google Cloud console.
+
 ## Create a VM without a model
 
 Open **Native VM** to launch an empty Compute Engine VM and install your own software. It needs the [Cloud Shell dashboard](../README.md#google-cloud-quickstart) in standard mode. Elsewhere, the page previews machines and local cost estimates only.
 
 1. Select **Buat VM**. Choose a name, operating system (Ubuntu 26.04, 24.04 or 22.04 LTS, Debian 13 or 12), region, zone, machine and a boot disk of 10–1,000 GB. Machines range from the shared-core `e2-micro` to `e2-standard-16`, plus T4, L4 and A100 GPUs where the region offers them.
-2. Review the hourly and monthly estimate. CPU machines fall back to local rates if live pricing is unavailable. GPU machines need live prices and one available GPU in the regional and global quota.
-3. Confirm the cost and click **Buat VM**. The dashboard enables the Compute Engine and IAP APIs, adds a firewall rule for SSH from IAP (`35.235.240.0/20`, port 22) for this VM, and creates it.
-4. When the card shows **Aktif**, use **Salin perintah SSH** and run the command in Cloud Shell. Your account needs permission to [connect through IAP](https://docs.cloud.google.com/compute/docs/connect/ssh-using-iap) and manage the VM's SSH keys.
-5. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rule.
+2. Optionally set [**Mati otomatis setelah menyala**](#stop-a-vm-automatically). Plain VMs have no limit by default.
+3. Review the hourly and monthly estimate. CPU machines fall back to local rates if live pricing is unavailable. GPU machines need live prices and one available GPU in the regional and global quota.
+4. Confirm the cost and click **Buat VM**. The dashboard enables the Compute Engine and IAP APIs, adds a firewall rule for SSH from IAP (`35.235.240.0/20`, port 22) for this VM, and creates it.
+5. When the card shows **Aktif**, use **Salin perintah SSH** and run the command in Cloud Shell. Your account needs permission to [connect through IAP](https://docs.cloud.google.com/compute/docs/connect/ssh-using-iap) and manage the VM's SSH keys.
+6. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rule.
 
 The dashboard installs nothing on these VMs, including NVIDIA drivers, unless you select the [Ops Agent](#install-the-ops-agent), and does not list them as chat models. They have an ephemeral external IP, no attached service account without that option, and block project-wide SSH keys. Rules already in your default network, such as `default-allow-ssh`, also apply. To serve web traffic, add your own firewall rule.

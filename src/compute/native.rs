@@ -51,6 +51,8 @@ pub struct Create {
     image: String,
     #[serde(default)]
     monitoring: bool,
+    #[serde(default)]
+    max_run: u32,
     confirm: bool,
 }
 
@@ -59,6 +61,7 @@ fn validate(input: &Create) -> ApiResult<()> {
         return Err(bad("Konfirmasikan pembuatan VM, aktivasi API, dan biaya."));
     }
     check_names(&input.project, &input.name)?;
+    check_limit(input.max_run)?;
     vm_plan::machine(&input.machine, &input.zone)?;
     if image(&input.image).is_none() {
         return Err(bad("Sistem operasi tidak didukung."));
@@ -75,8 +78,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
     validate(input)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image,monitoring)
-        VALUES(?,?,?,?,?,?,?,'','',?,'native',?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image,monitoring,max_run)
+        VALUES(?,?,?,?,?,?,?,'','',?,'native',?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -87,7 +90,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
             input.disk,
             db::now(),
             input.image,
-            input.monitoring
+            input.monitoring,
+            input.max_run
         ],
     )?;
     if count == 0 {
@@ -120,6 +124,7 @@ mod tests {
             disk: 10,
             image: "debian-13".into(),
             monitoring: false,
+            max_run: 0,
             confirm: true,
         }
     }

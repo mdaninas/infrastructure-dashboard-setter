@@ -95,6 +95,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/cloud/gpu-quota/enable", post(crate::compute::enable_quota_api))
         .route("/api/cloud/gpu-quota/request", post(crate::vm_check::gpu_quota::submit))
         .route("/api/cloud/gpu-quota/request-both", post(crate::vm_check::gpu_quota::submit_both))
+        .route("/api/cloud/vms/{id}/key", post(crate::compute::api_key))
         .route("/api/cloud/vms/{id}/{action}", post(crate::compute::action))
         .route("/api/cloud/vms/{id}/transcribe", post(crate::compute::transcribe))
         .route("/api/cloud/oauth/configure", post(crate::cloud_oauth::configure))

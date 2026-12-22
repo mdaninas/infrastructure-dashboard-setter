@@ -1,4 +1,4 @@
-import { api, el, icon, num, group, button, field, opt, dialog, idPath, notify, httpLink, chips, statusPill } from '../ui.js';
+import { api, el, icon, num, group, button, field, opt, dialog, idPath, notify, httpLink, chips, copyText, guarded, statusPill } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -66,6 +66,103 @@ export function vmCost(machine, disk, rates) {
   return { diskMonth, hourly };
 }
 
+// Estimate for a VM in the inventory from the dashboard's regional rates. Null when the machine is unknown.
+export function runningCost(vm, options) {
+  const machine = options.find(c => c.machine === vm.machine && c.zones.includes(vm.zone));
+  // N1 machines are priced with one T4, the only GPU this dashboard attaches to them.
+  const matches = !machine?.machine.startsWith('n1-') || vm.gpus.join() === '1 nvidia-tesla-t4';
+  if (!machine || !matches || vm.spot) return null;
+  const { hourly, diskMonth } = vmCost(machine, vm.disk_gb);
+  if (['TERMINATED', 'SUSPENDED'].includes(vm.status)) return diskMonth / 730;
+  return hourly - (vm.public_ip ? 0 : 0.005);
+}
+
+const runLimits = [[0, 'Tanpa batas'], [3600, '1 jam'], [7200, '2 jam'], [14400, '4 jam'], [28800, '8 jam'],
+  [43200, '12 jam'], [86400, '1 hari'], [259200, '3 hari'], [604800, '7 hari']];
+
+export function limitText(seconds) {
+  const known = runLimits.find(([value]) => value === seconds);
+  return known ? known[1] : num(seconds / 3600, 1) + ' jam';
+}
+
+export function limitSelect(selected) {
+  // A limit set in the Google Cloud console may not be in the list.
+  const extra = runLimits.some(([value]) => value === selected) ? [] : [[selected, limitText(selected)]];
+  return el('select', {}, [...runLimits, ...extra].map(([value, label]) => opt(value, label, value === selected)));
+}
+
+export const limitField = select => field('Mati otomatis setelah menyala', select,
+  'Google mematikan VM setelah waktu ini, walau dashboard ditutup. Data di disk tetap ada, dan hitungan mulai lagi setiap kali VM dinyalakan.');
+
+// Google counts from the last start. Null while there is no limit or no start time.
+export function stopTime(started, seconds) {
+  const start = Date.parse(started);
+  return seconds > 0 && Number.isFinite(start) ? new Date(start + seconds * 1000) : null;
+}
+
+export function stopLabel(started, seconds, deletes = false) {
+  const time = stopTime(started, seconds);
+  return time && (deletes ? 'Dihapus otomatis ' : 'Mati otomatis ') +
+    time.toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
+export function limitCost(cost, seconds) {
+  return seconds > 0 ? el('small', {}, 'Sekali menyala paling lama ' + limitText(seconds) + ' ≈ US$' +
+    (cost.hourly * seconds / 3600).toFixed(2) + '.') : null;
+}
+
+export function apiExamples(row, key) {
+  const speech = row.task === 'speech';
+  return {
+    tunnel: 'gcloud compute start-iap-tunnel ' + row.name + ' 11435 --local-host-port=localhost:11435 --zone=' +
+      row.zone + ' --project=' + row.project,
+    url: 'http://localhost:11435/v1',
+    python: 'from openai import OpenAI\n\n' +
+      'client = OpenAI(base_url="http://localhost:11435/v1", api_key="' + key + '")\n' +
+      (speech ? 'with open("audio.wav", "rb") as audio:\n' +
+        '    result = client.audio.transcriptions.create(model="' + row.model + '", file=audio)\nprint(result.text)'
+        : 'reply = client.chat.completions.create(\n    model="' + row.model + '",\n' +
+          '    messages=[{"role": "user", "content": "Halo!"}],\n)\nprint(reply.choices[0].message.content)')
+  };
+}
+
+// The key is fetched only when the user asks for it.
+function apiDialog(row, signal) {
+  const hidden = 'KUNCI_API';
+  let key = '';
+  const { tunnel, url } = apiExamples(row, hidden);
+  const code = el('pre', { class: 'vm-ssh' });
+  const secret = el('code', { class: 'vm-ssh' });
+  const draw = () => {
+    secret.textContent = key || '••••••••••••';
+    code.textContent = apiExamples(row, key || hidden).python;
+    reveal.hidden = !!key;
+  };
+  const load = async () => {
+    key ||= (await api(route + '/' + idPath(row.id) + '/key', { method: 'POST', body: {}, signal })).key;
+    draw();
+  };
+  const reveal = button('Tampilkan kunci', null, () => guarded(load), 'small');
+  const copy = (label, text, message) => button(label, 'copy', () => guarded(async () => copyText(await text(), message)), 'small');
+  draw();
+  const modal = dialog('Pakai lewat API · ' + row.name, el('div', { class: 'stack' },
+    el('p', { class: 'muted' }, 'Model ini memakai format API OpenAI, jadi bisa dipanggil dari aplikasi atau skrip Anda.'),
+    el('h3', {}, '1. Buka koneksi'),
+    el('p', {}, 'Jalankan di komputer yang memakai model, lalu biarkan terbuka. Komputer itu perlu ',
+      httpLink('https://docs.cloud.google.com/sdk/docs/install', 'gcloud CLI'), ' dengan akun yang punya akses ke project ini.'),
+    el('code', { class: 'vm-ssh' }, tunnel),
+    group(copy('Salin perintah', () => tunnel, 'Perintah koneksi disalin.')),
+    el('h3', {}, '2. Isi di aplikasi Anda'),
+    el('dl', { class: 'facts' }, [['Base URL', url], ['Model', row.model]].flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
+    el('p', {}, 'API key'), secret,
+    group(reveal, copy('Salin kunci', async () => { await load(); return key; }, 'API key disalin.')),
+    el('small', {}, 'Kunci hanya berlaku untuk VM ini dan hanya berguna lewat koneksi di langkah 1. Jangan simpan di kode yang dibagikan.'),
+    el('h3', {}, 'Contoh Python'), code,
+    group(copy('Salin contoh', async () => { await load(); return apiExamples(row, key).python; }, 'Contoh kode disalin beserta kuncinya.'))));
+  modal.classList.add('vm-dialog');
+  signal.addEventListener('abort', () => modal.close(), { once: true });
+}
+
 export function vmPricing(machine, check, format) {
   // A failed project/login check is different from a successful check with no SKU prices.
   if (!check || check.error) return null;
@@ -93,6 +190,7 @@ export function readyToDeploy(machine, check, access, format) {
 export function powerDialog(row, action, { signal, done }) {
   const deleting = action === 'delete', native = row.task === 'native';
   const input = el('input', { required: true, autocomplete: 'off' });
+  const limit = action === 'start' ? limitSelect(row.max_run) : null;
   const go = el('button', { type: 'submit', class: 'btn ' + (deleting ? 'danger' : 'primary'), disabled: deleting }, labels[action]);
   input.oninput = () => { go.disabled = input.value !== row.name; };
   const form = el('form', { class: 'stack' },
@@ -101,6 +199,7 @@ export function powerDialog(row, action, { signal, done }) {
         : 'VM, disk boot, aturan IAP khusus, dan koneksi model akan dihapus permanen.')
       : action === 'stop' ? (native ? 'Semua proses di VM berhenti.' : 'Model berhenti merespons.') + ' Biaya penyimpanan disk tetap berjalan.'
       : 'VM yang berjalan dikenai biaya komputasi, disk, dan jaringan.'),
+    limit && limitField(limit),
     deleting ? field('Ketik ' + row.name + ' untuk menghapus', input) : null, group(go));
   const modal = dialog(labels[action] + ' · ' + row.name, form);
   form.onsubmit = async event => {
@@ -109,7 +208,7 @@ export function powerDialog(row, action, { signal, done }) {
     go.disabled = input.disabled = true;
     try {
       await api(route + '/' + idPath(row.id) + '/' + action,
-        { method: 'POST', body: { confirm: true, name: row.name }, signal });
+        { method: 'POST', body: { confirm: true, name: row.name, max_run: limit && Number(limit.value) }, signal });
       modal.close();
       await done();
     } catch (err) { if (!signal.aborted) notify(err.message, true); }
@@ -184,6 +283,7 @@ export function computeModels(ctx) {
       if (row.status === 'ready' || (row.status === 'stopped' && row.task !== 'speech')) actions.append(
         el('a', { class: 'btn small primary', href: '#instances/' + idPath(row.id) + (row.task === 'speech' ? '/transcribe' : '/chat') },
           row.task === 'speech' ? 'Transkripsi suara' : row.status === 'ready' ? 'Buka Chat' : 'Riwayat chat'));
+      if (row.status === 'ready') actions.append(button('Pakai lewat API', 'provider', () => apiDialog(row, signal), 'small'));
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));
@@ -196,7 +296,8 @@ export function computeModels(ctx) {
         statusPill(row.status, stages[row.status])),
       el('p', { class: 'cloud-model' }, row.model),
       chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB',
-        row.task === 'vision' && 'Teks dan gambar', row.monitoring && 'Ops Agent'),
+        row.task === 'vision' && 'Teks dan gambar', row.monitoring && 'Ops Agent',
+        row.status !== 'stopped' && stopLabel(row.started, row.max_run)),
       step >= 0 && step < steps.length - 1
         ? el('div', { class: 'steps', role: 'progressbar', 'aria-label': stages[row.status],
           'aria-valuemin': 0, 'aria-valuemax': steps.length, 'aria-valuenow': step + 1 },
@@ -221,6 +322,7 @@ export function computeModels(ctx) {
     const sizing = el('details', { class: 'vm-sizing' }); // Kept between redraws so it stays open.
     const alternative = el('section', { class: 'vm-cpu', hidden: true, 'aria-live': 'polite' });
     const hub = el('div', { class: 'vm-hub', hidden: true, 'aria-live': 'polite' });
+    const limit = limitSelect(28800);
     const monitoring = el('input', { type: 'checkbox' });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM dan deploy');
@@ -232,7 +334,7 @@ export function computeModels(ctx) {
       hub,
       el('div', { class: 'form-grid' }, field('Pilihan cepat', preset), field('Akselerasi', mode)),
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Region', region)),
-      plan, alternative, advanced, agentOption(monitoring),
+      plan, alternative, limitField(limit), advanced, agentOption(monitoring),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta firewall khusus IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
@@ -411,7 +513,7 @@ export function computeModels(ctx) {
         const label = pricing === 'local' ? 'Estimasi lokal · Harga GCP belum tersedia' :
           project ? 'Harga publik Google Cloud · ' + new Date(check.checked_at * 1000).toLocaleTimeString('id-ID') :
           'Simulasi tarif lokal · Harga GCP dan kuota tersedia di Cloud Shell';
-        result.append(...costDetails(cost, label, pricing === 'local'));
+        result.append(...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value)) ?? '');
       }
       if (!project) return result;
       const error = message => result.append(el('p', { class: 'inline-error' }, message));
@@ -555,7 +657,7 @@ export function computeModels(ctx) {
     region.onchange = () => chooseRegion();
     machine.onchange = () => chooseMachine();
     zone.onchange = () => checkCloud();
-    disk.oninput = name.oninput = monitoring.onchange = () => { reset(); display(); };
+    disk.oninput = name.oninput = monitoring.onchange = limit.onchange = () => { reset(); display(); };
     consent.onchange = display;
     lookup(0);
     form.onsubmit = async event => {
@@ -563,7 +665,7 @@ export function computeModels(ctx) {
       if (!project || !current || submit.disabled || !form.reportValidity() || saving) return;
       const body = { project, name: name.value, model: source, revision: data.revision, task: data.task, zone: zone.value,
         cpu: current.cpu, machine: current.machine, disk: disk.valueAsNumber,
-        monitoring: monitoring.checked, confirm: consent.checked };
+        monitoring: monitoring.checked, max_run: Number(limit.value), confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

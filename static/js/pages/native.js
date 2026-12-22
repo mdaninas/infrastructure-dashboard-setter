@@ -1,5 +1,6 @@
 import { api, el, group, guarded, button, field, opt, dialog, heading, notify, httpLink, chips, copyText, statusPill } from '../ui.js';
-import { agentOption, costDetails, inRegion, labels, powerDialog, quotaDetails, readyToDeploy, vmCost, vmPricing } from './compute.js';
+import { agentOption, costDetails, inRegion, labels, limitCost, limitField, limitSelect, powerDialog, quotaDetails,
+  readyToDeploy, stopLabel, vmCost, vmPricing } from './compute.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
 const route = '/cloud/native-vms';
@@ -70,7 +71,8 @@ export function nativePage(view, ctx) {
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.provisioned ? httpLink(link, row.name) : row.name),
         statusPill(row.status, stages[row.status])),
-      chips(image, row.zone, row.machine, row.disk + ' GB', row.monitoring && 'Ops Agent'),
+      chips(image, row.zone, row.machine, row.disk + ' GB', row.monitoring && 'Ops Agent',
+        row.status !== 'stopped' && stopLabel(row.started, row.max_run)),
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       row.status === 'ready' ? el('code', { class: 'vm-ssh' }, sshCommand(row)) : null,
       row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' },
@@ -87,6 +89,7 @@ export function nativePage(view, ctx) {
     const machine = el('select'), zone = el('select');
     const disk = el('input', { type: 'number', min: limits.min, max: limits.max, step: 1, required: true });
     const plan = el('div', { class: 'vm-estimate', 'aria-live': 'polite' });
+    const limit = limitSelect(0);
     const monitoring = el('input', { type: 'checkbox' });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM');
@@ -96,7 +99,7 @@ export function nativePage(view, ctx) {
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Sistem operasi', image)),
       el('div', { class: 'form-grid' }, field('Region', region), field('Zona', zone)),
       el('div', { class: 'form-grid' }, field('Mesin', machine), field('Disk boot (GB)', disk)),
-      plan, agentOption(monitoring, 'Data GPU juga memerlukan driver NVIDIA, yang Anda pasang sendiri.'),
+      plan, limitField(limit), agentOption(monitoring, 'Data GPU juga memerlukan driver NVIDIA, yang Anda pasang sendiri.'),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta aturan firewall SSH melalui IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
@@ -184,20 +187,21 @@ export function nativePage(view, ctx) {
         ...(current.gpu ? [el('small', {}, 'Driver NVIDIA tidak dipasang otomatis.')] : []),
         el('div', { class: 'vm-check' },
           ...(valid ? [] : [el('p', { class: 'inline-error' }, 'Pilih disk ' + limits.min + '–' + limits.max + ' GB.')]),
-          ...(cost ? costDetails(cost, label, pricing === 'local') : []),
+          ...(cost ? [...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value))] : []),
           ...(!project ? [] : check ? checkDetails()
             : [current.gpu ? 'Memeriksa harga dan kuota GPU di GCP…' : 'Mengambil harga dari GCP…'])));
     }
     region.onchange = pickRegion;
     machine.onchange = pickMachine;
     zone.onchange = () => checkCloud();
-    disk.oninput = name.oninput = image.onchange = monitoring.onchange = () => { reset(); display(); };
+    disk.oninput = name.oninput = image.onchange = monitoring.onchange = limit.onchange = () => { reset(); display(); };
     consent.onchange = display;
     form.onsubmit = async event => {
       event.preventDefault();
       if (!project || submit.disabled || saving || !form.reportValidity()) return;
       const body = { project, name: name.value, zone: zone.value, machine: current.machine,
-        disk: disk.valueAsNumber, image: image.value, monitoring: monitoring.checked, confirm: consent.checked };
+        disk: disk.valueAsNumber, image: image.value, monitoring: monitoring.checked,
+        max_run: Number(limit.value), confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

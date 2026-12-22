@@ -306,6 +306,8 @@
   background: var(--surface);
   font: 12px/1.5 'IBM Plex Mono', Consolas, monospace;
 }
+pre.vm-ssh { margin: 0; overflow-x: auto; }
+code.vm-ssh { display: block; overflow-wrap: anywhere; }
 .vm-dialog { width: min(640px, calc(100vw - 24px)); }
 .vm-form { gap: 12px; }
 .vm-form > p { margin: 0; font-size: 13px; }

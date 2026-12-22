@@ -22,7 +22,7 @@ pub mod monitoring;
 pub mod native;
 
 const BASE: &str = "https://compute.googleapis.com/compute/v1/projects";
-const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,
+const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,max_run,started,
     uid!='' AS provisioned, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
@@ -109,6 +109,24 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    for (name, kind) in [
+        // Seconds a VM may run before Google stops it. Zero means no limit.
+        ("max_run", "INTEGER NOT NULL DEFAULT 0"),
+        ("started", "TEXT NOT NULL DEFAULT ''"),
+    ] {
+        if db
+            .query_one(
+                "SELECT 1 FROM pragma_table_info('vm_models') WHERE name=?",
+                [name],
+            )?
+            .is_none()
+        {
+            db.exec(
+                &format!("ALTER TABLE vm_models ADD COLUMN {name} {kind}"),
+                [],
+            )?;
+        }
+    }
     // Older databases registered every ready VM as a chat provider.
     db.exec("DROP TRIGGER IF EXISTS vm_provider", [])?;
     // Recreated on every start so that existing databases also skip plain VMs.
@@ -186,7 +204,18 @@ pub struct Create {
     task: Option<String>,
     #[serde(default)]
     monitoring: bool,
+    #[serde(default)]
+    max_run: u32,
     confirm: bool,
+}
+/// Google accepts limits from 30 seconds to 120 days.
+fn check_limit(seconds: u32) -> ApiResult<()> {
+    if seconds != 0 && !(30..=10_368_000).contains(&seconds) {
+        return Err(bad(
+            "Batas waktu menyala harus antara 30 detik dan 120 hari.",
+        ));
+    }
+    Ok(())
 }
 fn check_names(project: &str, name: &str) -> ApiResult<()> {
     if !cloud_projects::valid_project(project)
@@ -233,10 +262,11 @@ fn validate(input: &Create, plan: &vm_plan::Plan) -> ApiResult<String> {
 
 fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> ApiResult<Value> {
     let machine = validate(input, plan)?;
+    check_limit(input.max_run)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring,max_run)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -247,7 +277,7 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
             input.disk,
             plan.model,
             hex::encode(rand::random::<[u8; 32]>()),
-            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring
+            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring, input.max_run
         ],
     )?;
     if count == 0 {
@@ -332,6 +362,7 @@ async fn enable_services(st: &Shared, requested: &str, args: &[&str]) -> Reply {
 pub struct Confirm {
     confirm: bool,
     name: String,
+    max_run: Option<u32>,
 }
 fn lookup(db: &db::Db, id: &str) -> ApiResult<Value> {
     db.query_one("SELECT * FROM vm_models WHERE id=?", [id])?
@@ -370,8 +401,10 @@ fn queue_action(db: &db::Db, row: &Value, action: &str, input: Confirm) -> ApiRe
         "retry" if status == "failed" => ("watch", "checking"),
         _ => return Err(bad("Aksi tidak tersedia untuk status ini.")),
     };
-    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0 WHERE id=? AND rev=? AND status=?",
-        params![action,next,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
+    let limit = input.max_run.filter(|_| action == "start");
+    check_limit(limit.unwrap_or(0))?;
+    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0,max_run=COALESCE(?,max_run) WHERE id=? AND rev=? AND status=?",
+        params![action,next,limit,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
         return Err(bad("Status VM berubah. Segarkan halaman."));
     }
     Ok(())
@@ -385,6 +418,17 @@ pub async fn action(
     authorize(&st, &row).await?;
     queue_action(&st.db, &row, &action, input)?;
     Ok(Json(json!({"queued":true})))
+}
+
+/// The VM key, sent only on request. It works only through an IAP tunnel, which Google opens
+/// for accounts with access to this VM.
+pub async fn api_key(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
+    let row = lookup(&st.db, &id)?;
+    authorize(&st, &row).await?;
+    if is_native(&row) {
+        return Err(bad("VM ini tidak menjalankan model."));
+    }
+    Ok(Json(json!({"key": row["secret"]})))
 }
 
 fn gcloud(row: &Value, args: &[&str]) -> Command {
@@ -547,6 +591,10 @@ fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Ve
             file.display()
         ));
     }
+    if let Some(limit) = row["max_run"].as_u64().filter(|n| *n > 0) {
+        args.push(format!("--max-run-duration={limit}s"));
+        args.push("--instance-termination-action=STOP".into());
+    }
     let (project, family) = if is_native(row) {
         native::image(s(row, "image")).ok_or_else(|| bad("Sistem operasi tidak didukung."))?
     } else if gpu(row) {
@@ -564,6 +612,37 @@ fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Ve
         }
     }
     Ok(args)
+}
+/// Seconds from the last start until Google stops the VM. The API sends int64 as text.
+pub(crate) fn run_limit(vm: &Value) -> u64 {
+    let seconds = &vm["scheduling"]["maxRunDuration"]["seconds"];
+    seconds
+        .as_u64()
+        .or_else(|| seconds.as_str()?.parse().ok())
+        .unwrap_or(0)
+}
+/// Scheduling changes to make before a start. Google accepts them only on a stopped VM.
+fn limit_args(row: &Value, vm: &Value) -> Option<Vec<String>> {
+    let wanted = row["max_run"].as_u64().unwrap_or(0);
+    if wanted == run_limit(vm) {
+        return None;
+    }
+    let mut args = if wanted > 0 {
+        vec![
+            format!("--max-run-duration={wanted}s"),
+            "--instance-termination-action=STOP".into(),
+        ]
+    } else {
+        vec![
+            "--clear-max-run-duration".into(),
+            "--clear-instance-termination-action".into(),
+        ]
+    };
+    if gpu(row) {
+        // The request replaces the maintenance policy, and GPU machines cannot migrate.
+        args.push("--maintenance-policy=TERMINATE".into());
+    }
+    Some(args)
 }
 async fn create_instance(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<()> {
     let args = instance_args(row, startup)?;
@@ -798,7 +877,9 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
     let inspect = || {
         read(
             st,
-            format!("{url}?fields=id,status,labels,networkInterfaces/accessConfigs/natIP"),
+            format!(
+                "{url}?fields=id,status,labels,lastStartTimestamp,scheduling/maxRunDuration/seconds,networkInterfaces/accessConfigs/natIP"
+            ),
         )
     };
     let mut result = inspect().await;
@@ -928,6 +1009,11 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         if lookup(db, id)?["rev"] != row["rev"] {
             return Ok(());
         }
+        if let Some(args) = limit_args(row, &vm) {
+            let mut command = vec!["compute", "instances", "set-scheduling", name, &zone];
+            command.extend(args.iter().map(String::as_str));
+            run(row, &command).await?;
+        }
         run(row, &["compute", "instances", "start", name, &zone]).await?;
         return progress(
             db,
@@ -941,6 +1027,18 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             },
             5.0,
         );
+    }
+    if action == "watch" {
+        // Limits can also be changed in the console, so show what Google enforces.
+        db.exec(
+            "UPDATE vm_models SET max_run=?,started=? WHERE id=? AND rev=? AND action='watch'",
+            params![
+                run_limit(&vm) as i64,
+                s(&vm, "lastStartTimestamp"),
+                id,
+                row["rev"].as_i64()
+            ],
+        )?;
     }
     if state != "RUNNING" {
         st.tunnels.lock().await.remove(id);
@@ -1169,6 +1267,7 @@ mod tests {
             revision: String::new(),
             task: None,
             monitoring: false,
+            max_run: 0,
             confirm: true,
         }
     }
@@ -1319,6 +1418,7 @@ mod tests {
         let confirm = || Confirm {
             name: "llm-test".into(),
             confirm: true,
+            max_run: None,
         };
         let enabled = || {
             db.query_one(
@@ -1339,7 +1439,8 @@ mod tests {
                 "delete",
                 Confirm {
                     name: "wrong".into(),
-                    confirm: true
+                    confirm: true,
+                    max_run: None
                 }
             )
             .is_err()
@@ -1357,6 +1458,65 @@ mod tests {
         db.exec("DELETE FROM vm_models WHERE id=? AND action='delete'", [id])
             .unwrap();
         assert_eq!(enabled(), None);
+    }
+    #[test]
+    fn run_limit_follows_the_form_the_start_dialog_and_google() {
+        let (db, mut row) = fixture();
+        let id = s(&row, "id").to_owned();
+        assert!(
+            !instance_args(&row, None)
+                .unwrap()
+                .iter()
+                .any(|a| a.contains("max-run-duration") || a.contains("termination-action"))
+        );
+        let limited = Create {
+            name: "limited".into(),
+            max_run: 28800,
+            ..input()
+        };
+        let plan = vm_plan::preset(MODELS[0].0).unwrap();
+        let created = enqueue(&db, &limited, "dev@example.com", &plan).unwrap();
+        let args = instance_args(&lookup(&db, s(&created, "id")).unwrap(), None).unwrap();
+        assert!(args.contains(&"--max-run-duration=28800s".into()));
+        assert!(args.contains(&"--instance-termination-action=STOP".into()));
+        for max_run in [29, 10_368_001] {
+            let name = "bad-limit".into();
+            let bad = Create {
+                name,
+                max_run,
+                ..input()
+            };
+            assert!(enqueue(&db, &bad, "dev@example.com", &plan).is_err());
+        }
+
+        db.exec(
+            "UPDATE vm_models SET status='stopped',uid='1' WHERE id=?",
+            [&id],
+        )
+        .unwrap();
+        let start = |max_run| Confirm {
+            name: "llm-test".into(),
+            confirm: true,
+            max_run,
+        };
+        assert!(queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(5))).is_err());
+        queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(7200))).unwrap();
+        row = lookup(&db, &id).unwrap();
+        assert_eq!(row["max_run"], 7200);
+        let set = |vm: Value, row: &Value| limit_args(row, &vm).map(|a| a.join(" "));
+        let current = |n: &str| json!({"scheduling":{"maxRunDuration":{"seconds":n}}});
+        assert_eq!(set(current("7200"), &row), None);
+        assert_eq!(
+            set(json!({}), &row).unwrap(),
+            "--max-run-duration=7200s --instance-termination-action=STOP"
+        );
+        row["max_run"] = json!(0);
+        row["machine"] = json!("g2-standard-4");
+        assert_eq!(set(json!({}), &row), None);
+        assert_eq!(
+            set(current("60"), &row).unwrap(),
+            "--clear-max-run-duration --clear-instance-termination-action --maintenance-policy=TERMINATE"
+        );
     }
     #[tokio::test]
     async fn inference_uses_only_loopback_with_dedicated_authorization() {

@@ -139,6 +139,7 @@ def check_api(api, mock, legacy, password):
     call("/api/cloud/models", status=401)
     call("/api/cloud/vms", status=401)
     call("/api/cloud/native-vms", status=401)
+    call("/api/cloud/vms/unknown/key", "POST", {}, status=401)
     call("/api/cloud/instances", status=401)
     call("/api/cloud/instances/metrics?project=smoke-test&zone=us-central1-a&name=vm", status=401)
     assert call("/api/auth/status")["enabled"]
@@ -172,13 +173,15 @@ def check_api(api, mock, legacy, password):
     proxied = {"Origin": "https://8080-cs-preview.cloudshell.dev", "Sec-Fetch-Site": "same-origin"}
     vm_catalog = call("/api/cloud/vms")
     assert not vm_catalog["deployments"] and len(vm_catalog["models"]) >= 4
+    call("/api/cloud/vms/unknown/key", "POST", {}, status=404, headers=proxied)
+    call("/api/cloud/vms/unknown/key", "POST", {}, status=403, headers={"Origin": "https://other.example"})
     native = call("/api/cloud/native-vms")
     assert not native["deployments"] and any(o["machine"] == "e2-micro" for o in native["options"])
     native_vm = {"project": "smoke-test", "name": "plain-vm", "zone": "asia-southeast2-a", "machine": "e2-micro",
                  "disk": 10, "image": native["images"][0]["id"], "confirm": True}
     offline = call("/api/cloud/native-vms", "POST", native_vm, status=400, headers=proxied)
     assert "Cloud Shell" in offline["error"]
-    for change in ({"machine": "unknown"}, {"image": "unknown"}, {"disk": 9}, {"name": "--flags"}):
+    for change in ({"machine": "unknown"}, {"image": "unknown"}, {"disk": 9}, {"max_run": 5}, {"name": "--flags"}):
         invalid = call("/api/cloud/native-vms", "POST", {**native_vm, **change}, status=400, headers=proxied)
         assert invalid["error"] != offline["error"], change
     plan = call("/api/cloud/vm-plan", "POST", {"model": vm_catalog["models"][0]["id"]}, headers=proxied)

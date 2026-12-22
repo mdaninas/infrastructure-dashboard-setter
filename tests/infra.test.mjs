@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
 import { allowsChatImages, chatContent, chatLock } from '../static/js/pages/chat.js';
-import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
+import { apiExamples, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { ceiling, newest, rate, segments } from '../static/js/chart.js';
@@ -280,4 +280,29 @@ test('usage charts keep round scales and break the line while a VM is off', () =
   assert.equal(newest([[60, 5]], 600, 60), 5);
   assert.equal(newest([[60, 5]], 900, 60), null);
   assert.equal(newest([], 900, 60), null);
+});
+test('inventory cost covers known machines and only the disk while a VM is off', () => {
+  const options = [{ machine: 'e2-medium', zones: ['us-central1-a'], rate: 0.0335 },
+    { machine: 'n1-standard-4', zones: ['us-central1-a'], rate: 0.54 }];
+  const vm = { machine: 'e2-medium', zone: 'us-central1-a', status: 'RUNNING', disk_gb: 73, public_ip: true, gpus: [], spot: false };
+  assert.ok(Math.abs(runningCost(vm, options) - (0.0335 + 0.005 + 0.01)) < 1e-9);
+  assert.ok(Math.abs(runningCost({ ...vm, public_ip: false }, options) - 0.0435) < 1e-9);
+  assert.ok(Math.abs(runningCost({ ...vm, status: 'TERMINATED' }, options) - 0.01) < 1e-9);
+  for (const change of [{ machine: 'c4-standard-2' }, { zone: 'europe-west1-b' }, { spot: true }, { machine: 'n1-standard-4' }])
+    assert.equal(runningCost({ ...vm, ...change }, options), null);
+  assert.ok(runningCost({ ...vm, machine: 'n1-standard-4', gpus: ['1 nvidia-tesla-t4'] }, options) > 0.54);
+});
+test('automatic stop counts from the last start', () => {
+  assert.equal(stopTime('2026-12-22T12:00:00Z', 7200).toISOString(), '2026-12-22T14:00:00.000Z');
+  assert.equal(stopTime('2026-12-22T12:00:00Z', 0), null);
+  assert.equal(stopTime('', 7200), null);
+  assert.equal(limitText(28800), '8 jam');
+  assert.equal(limitText(5400), '1,5 jam');
+});
+test('API examples target the tunnel and the deployed model', () => {
+  const row = { name: 'llm-a', zone: 'us-central1-a', project: 'demo', model: 'team/model', task: 'chat' };
+  const chat = apiExamples(row, 'secret');
+  assert.equal(chat.tunnel, 'gcloud compute start-iap-tunnel llm-a 11435 --local-host-port=localhost:11435 --zone=us-central1-a --project=demo');
+  assert.match(chat.python, /api_key="secret"[\s\S]*model="team\/model"/);
+  assert.match(apiExamples({ ...row, task: 'speech' }, 'x').python, /audio\.transcriptions/);
 });
