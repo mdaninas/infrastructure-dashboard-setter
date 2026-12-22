@@ -23,7 +23,7 @@ export function cloudModels(ctx) {
   const deploy = button('Deploy model', 'plus', () => openCreate(), 'primary');
   deploy.disabled = true;
   const refreshButton = button('Segarkan deployment', 'refresh', refresh, 'icon-only');
-  const element = el('section', { class: 'panel cloud-panel', 'aria-labelledby': 'cloud-model-heading' },
+  const element = el('section', { class: 'panel list-panel cloud-panel', 'aria-labelledby': 'cloud-model-heading' },
     el('div', { class: 'section-head' },
       el('div', {}, el('h2', { id: 'cloud-model-heading' }, 'Model di Cloud Run'),
         el('p', { class: 'muted' }, 'Jalankan model di layanan Cloud Run privat milik project Anda.')),

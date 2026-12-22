@@ -114,14 +114,14 @@ export function quotaDetails(gpu, region, { regional, global, remaining }) {
     el('small', {}, 'Semua region · ' + line(global)));
 }
 
-export function computeModels(ctx, inventoryChanged = () => {}) {
+export function computeModels(ctx, inventoryChanged = () => {}, onData = () => {}) {
   const { signal } = ctx;
   const rows = el('div', { class: 'cloud-deployments' });
   const info = el('p', { class: 'muted' }, 'Memeriksa akun Cloud Shell…');
   const error = el('p', { class: 'inline-error', role: 'alert' });
   const create = button('Buat VM & deploy model', 'plus', open, 'primary');
   create.disabled = true;
-  const section = el('section', { class: 'panel cloud-panel' },
+  const section = el('section', { class: 'panel list-panel cloud-panel' },
     el('div', { class: 'section-head' }, el('div', {}, el('h2', {}, 'Model di Compute Engine'), info),
       group(button('Segarkan VM model', 'refresh', refresh, 'icon-only'), create)), error, rows);
   let catalog, timer, version = 0, signature;
@@ -140,6 +140,7 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
     }
     signature = next;
     rows.replaceChildren(...data.deployments.map(card));
+    onData(data.deployments, data.deployments.filter(isBusy).length);
   }
   async function refresh() {
     const ticket = ++version;

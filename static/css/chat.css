@@ -25,7 +25,7 @@
   overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: var(--radius);
 }
 
 .chat-toolbar {
@@ -54,7 +54,7 @@
 }
 .chat-composer .file-chip {
   max-width: 100%;
-  border-radius: 9px;
+  border-radius: var(--radius);
   padding: 4px;
   gap: 8px;
 }
@@ -62,7 +62,7 @@
   width: 36px;
   height: 36px;
   object-fit: cover;
-  border-radius: 6px;
+  border-radius: var(--radius);
 }
 .voice-status {
   max-height: 5em;
@@ -188,10 +188,10 @@
 
 .chat-welcome h2 {
   color: var(--ink);
-  font-size: clamp(28px, 3.1vw, 48px);
+  font-size: clamp(22px, 2.2vw, 30px);
   font-weight: 630;
   line-height: 1.1;
-  letter-spacing: -.052em;
+  letter-spacing: -.03em;
   text-wrap: balance;
 }
 
@@ -219,7 +219,7 @@
   padding: 14px 15px;
   text-align: left;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--soft);
   color: var(--ink);
   transition: background .16s ease, border-color .16s ease;
@@ -272,7 +272,7 @@
   display: grid;
   gap: 7px;
   border: 1px solid var(--strong-line);
-  border-radius: 11px;
+  border-radius: var(--radius);
   background: var(--soft);
   padding: 11px 12px 9px;
 }
@@ -343,7 +343,7 @@ textarea.chat-input {
   min-width: 77px;
   min-height: 33px;
   padding: 6px 12px;
-  border-radius: 7px;
+  border-radius: var(--radius);
 }
 
 .chat-transcript .message {
@@ -368,7 +368,7 @@ textarea.chat-input {
 
 .chat-transcript .message.user .response {
   max-width: min(100%, 680px);
-  border-radius: 12px 4px 12px 12px;
+  border-radius: var(--radius);
   text-align: start;
 }
 
@@ -398,7 +398,7 @@ textarea.chat-input {
 @media (max-width: 650px) {
   .workspace:has(.chat-room) { min-height: min(500px, 100dvh); }
   .page.chat-page:has(.chat-room) { padding: 15px 12px 11px; gap: 13px; }
-  .chat-room { border-radius: 11px; }
+  .chat-room { border-radius: var(--radius); }
   .chat-toolbar { padding: 12px; gap: 6px; }
   .chat-toolbar .chat-settings { width: 34px; padding-inline: 0; font-size: 0; gap: 0; }
   .chat-toolbar .chat-more { width: 27px; }
@@ -407,7 +407,7 @@ textarea.chat-input {
   .chat-toolbar .field > span { font-size: 9px; }
   .chat-welcome { padding: 12px; }
   .chat-orbit { height: clamp(94px, 14.5vh, 142px); }
-  .chat-welcome h2 { font-size: clamp(27px, 6vw, 34px); }
+  .chat-welcome h2 { font-size: 22px; }
   .chat-prompts { grid-template-columns: 1fr; gap: 6px; width: min(100%, 410px); margin-top: 17px; }
   .chat-prompts button {
     display: flex;
@@ -415,7 +415,7 @@ textarea.chat-input {
     gap: 11px;
     padding: 7px 12px;
     min-height: 43px;
-    border-radius: 8px;
+    border-radius: var(--radius);
   }
   .chat-prompt-copy { gap: 0; }
   .chat-prompt-copy strong { font-size: 13px; }

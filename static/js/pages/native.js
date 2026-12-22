@@ -21,7 +21,7 @@ export function nativePage(view, ctx) {
   create.disabled = true;
   view.replaceChildren(
     heading('Native Infra', 'Buat VM Compute Engine kosong tanpa model LLM. Anda bebas memasang aplikasi sendiri.'),
-    el('section', { class: 'panel cloud-panel' },
+    el('section', { class: 'panel list-panel cloud-panel' },
       el('div', { class: 'section-head' }, el('div', {}, el('h2', {}, 'VM Anda'), info),
         group(button('Segarkan VM', 'refresh', () => refresh(), 'icon-only'), create)), error, rows));
   let catalog, timer, version = 0;

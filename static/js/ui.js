@@ -93,6 +93,10 @@ export const field = (label, control, hint) =>
 export const opt = (value, label, selected = false) => el('option', { value, selected }, label);
 export const panel = (title, ...body) =>
   el('section', { class: 'panel' }, el('h2', {}, title), ...body);
+// value is null until loaded; note gives the total or unit beside it.
+export const metric = (label, value, note = '', live = false) =>
+  el('div', { class: 'metric' }, el('span', {}, label),
+    el('strong', { class: live ? 'live' : '' }, value ?? '—', note ? el('small', {}, note) : null));
 export const heading = (text, description, ...actions) =>
   el(
     'header',

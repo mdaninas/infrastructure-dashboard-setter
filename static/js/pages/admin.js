@@ -6,6 +6,7 @@ import {
   group,
   panel,
   heading,
+  metric,
   field,
   opt,
   dialog,
@@ -361,8 +362,6 @@ export async function metricsPage(view, ctx) {
   );
   let statsVersion = 0,
     logsVersion = 0;
-  const metric = (label, value) =>
-    el('div', { class: 'metric' }, el('span', {}, label), el('strong', {}, num(value, 0)));
   async function stats() {
     const version = ++statsVersion;
     const result = await api(
@@ -376,10 +375,10 @@ export async function metricsPage(view, ctx) {
       el(
         'div',
         { class: 'metrics-grid' },
-        metric('Total run', sum('runs')),
-        metric('Total token', sum('total_tokens')),
-        metric('Run gagal', sum('errors')),
-        metric('Dihentikan', sum('aborted'))
+        metric('Total run', num(sum('runs'), 0)),
+        metric('Total token', num(sum('total_tokens'), 0)),
+        metric('Run gagal', num(sum('errors'), 0)),
+        metric('Dihentikan', num(sum('aborted'), 0))
       ),
       panel('Aktivitas harian', dailyChart(result.daily)),
       panel(
@@ -498,7 +497,7 @@ export async function serverPage(view, ctx) {
     api('/vm', { signal: ctx.signal })
   ]);
   if (ctx.signal.aborted) return;
-  const resources = el('div', { class: 'stack' }),
+  const resources = el('section', { class: 'metrics-grid', 'aria-label': 'Resource server dashboard' }),
     vmInfo = el('div', { class: 'stack' });
   let current = vm,
     refreshing = false;
@@ -611,24 +610,17 @@ export async function serverPage(view, ctx) {
     );
   }
   function drawSystem(s) {
-    const item = (label, pct, detail) =>
-      el(
-        'div',
-        { class: 'resource' },
-        el(
-          'div',
-          { class: 'section-head' },
-          el('strong', {}, label),
-          el('span', {}, num(pct) + '%')
-        ),
-        el('progress', { max: 100, value: pct || 0, 'aria-label': label }),
-        el('small', {}, detail)
-      );
+    const item = (label, pct, detail) => {
+      const tile = metric(label, num(pct) + '%');
+      tile.classList.add('resource');
+      tile.dataset.level = pct >= 90 ? 'bad' : pct >= 75 ? 'busy' : 'ok';
+      tile.append(el('progress', { max: 100, value: pct || 0, 'aria-label': label }), el('small', {}, detail));
+      return tile;
+    };
     resources.replaceChildren(
       item('CPU', s.cpu_percent, s.cpu_count + ' CPU logis'),
       item('Memori', s.mem_percent, num(s.mem_used_gb) + ' / ' + num(s.mem_total_gb) + ' GB'),
       item('Disk data', s.disk_percent, num(s.disk_used_gb) + ' / ' + num(s.disk_total_gb) + ' GB'),
-      el('h3', {}, 'GPU'),
       ...(s.gpus.length
         ? s.gpus.map((g) =>
             item(
@@ -644,7 +636,7 @@ export async function serverPage(view, ctx) {
                 ' W'
             )
           )
-        : [empty('GPU tidak terdeteksi.')])
+        : [metric('GPU', 0, 'terdeteksi')])
     );
   }
   async function refresh() {
@@ -691,18 +683,14 @@ export async function serverPage(view, ctx) {
       el('a', { href: '#specs', class: 'btn' }, icon('gpu'), 'Cek spek minimum'),
       button('Segarkan', 'refresh', () => guarded(refresh))
     ),
+    resources,
     computeModels(ctx),
     cloudModels(ctx),
     el(
       'div',
       { class: 'server-grid' },
-      panel('Resource server dashboard', resources),
-      el(
-        'div',
-        { class: 'stack' },
-        el('section', { class: 'panel' }, vmInfo),
-        panel('Auto-stop', autoForm)
-      )
+      el('section', { class: 'panel' }, vmInfo),
+      panel('Auto-stop', autoForm)
     )
   );
   drawSystem(system);

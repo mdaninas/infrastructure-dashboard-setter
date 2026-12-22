@@ -1,4 +1,4 @@
-import { api, button, el, group, heading, httpLink, icon, opt, statusPill, store, table } from '../ui.js';
+import { api, button, el, group, heading, httpLink, icon, metric, opt, statusPill, store, table } from '../ui.js';
 import { computeModels } from './compute.js';
 
 const statuses = {
@@ -24,13 +24,34 @@ export function instancesPage(view, ctx) {
     opt('', 'Semua status'), opt('RUNNING', 'Aktif'), opt('TERMINATED', 'Mati'), opt('other', 'Lainnya'));
   const tools = el('div', { class: 'section-head', hidden: true }, summary, group(search, filter));
   const connect = el('a', { class: 'btn', href: '#server' }, icon('provider'), 'Koneksi Google Cloud');
+  const overview = el('div', { class: 'metrics-grid' });
+  let models, busy, providers;
+  function drawOverview() {
+    const active = list.filter(vm => vm.status === 'RUNNING').length;
+    const ready = models?.filter(m => m.status === 'ready').length;
+    overview.replaceChildren(
+      metric('VM aktif', loaded ? active : null, loaded ? 'dari ' + list.length : '', active > 0),
+      metric('Model siap', ready, models ? 'dari ' + models.length : '', ready > 0),
+      metric('Sedang disiapkan', busy),
+      metric('Provider aktif', providers));
+  }
+  let list = [], current = '', loaded = false;
+  drawOverview();
+  ctx.fetchProviders().then(all => {
+    providers = all.filter(p => p.enabled).length;
+    drawOverview();
+  }).catch(() => {});
   view.replaceChildren(
     heading('Daftar VM', 'Instance Compute Engine di semua zona project Anda.', refresh),
-    computeModels(ctx, () => { if (!refresh.disabled) load(current); }),
-    el('section', { class: 'panel' }, picker, tools, rows),
+    overview,
+    computeModels(ctx, () => { if (!refresh.disabled) load(current); }, (deployments, pending) => {
+      models = deployments;
+      busy = pending;
+      drawOverview();
+    }),
+    el('section', { class: 'panel list-panel' }, picker, tools, rows),
     group(el('a', { href: '#specs', class: 'btn' }, icon('gpu'), 'Cek spek minimum'),
       el('a', { href: '#server', class: 'btn' }, icon('server'), 'Server & VM')));
-  let list = [], current = '';
   function draw() {
     const term = search.value.trim().toLowerCase();
     const shown = list.filter(vm => [vm.name, vm.machine, vm.zone].join(' ').toLowerCase().includes(term)
@@ -70,6 +91,8 @@ export function instancesPage(view, ctx) {
       current = project.value = data.project;
       if (data.source === 'compute') store.set('vm-project', current);
       list = data.instances;
+      loaded = true;
+      drawOverview();
       tools.hidden = false;
       draw();
     } catch (err) {

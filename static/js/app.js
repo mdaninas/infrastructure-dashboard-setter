@@ -59,7 +59,7 @@ function theme(mode = preferredTheme()) {
     themeControl.title = action;
     themeControl.setAttribute('aria-label', action);
   }
-  document.querySelector('meta[name="theme-color"]').content = dark ? '#111111' : '#fafafa';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#0e1013' : '#eef0f3';
 }
 function changeTheme(mode) {
   store.set('theme', mode);
