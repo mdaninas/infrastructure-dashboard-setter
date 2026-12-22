@@ -9,6 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, process::Stdio, time::Duration};
 
+pub mod metrics;
+
 #[derive(Deserialize)]
 pub struct Inventory {
     project: Option<String>,

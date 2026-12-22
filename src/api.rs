@@ -102,6 +102,8 @@ pub fn router() -> Router<Shared> {
         .route("/oauth/google/callback", get(crate::cloud_oauth::callback))
         .route("/api/cloud/projects", get(crate::cloud_projects::list))
         .route("/api/cloud/instances", get(crate::instances::list))
+        .route("/api/cloud/instances/metrics", get(crate::instances::metrics::read))
+        .route("/api/cloud/monitoring/enable", post(crate::compute::enable_monitoring))
         .route("/api/cloud/projects/{project}/setup", get(crate::cloud_projects::setup))
         .route("/api/cloud/projects/{project}/enable", post(crate::cloud_projects::enable))
         .route("/api/cloud/models/{id}", axum::routing::delete(crate::cloud_run::remove))

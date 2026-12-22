@@ -1,6 +1,6 @@
-import { api, button, el, group, heading, httpLink, icon, opt, statusPill, store, table } from '../ui.js';
+import { api, button, el, group, heading, icon, opt, statusPill, store, table } from '../ui.js';
 
-const statuses = {
+export const statuses = {
   RUNNING: 'Aktif', TERMINATED: 'Mati', STOPPING: 'Mematikan',
   STAGING: 'Menyiapkan', PROVISIONING: 'Membuat', SUSPENDED: 'Ditangguhkan',
   SUSPENDING: 'Menangguhkan', REPAIRING: 'Memperbaiki'
@@ -53,7 +53,7 @@ export function instancesPage(view, ctx) {
   let list = [], current = '', filter = '', loaded = false;
   drawOverview();
   view.replaceChildren(
-    heading('Daftar VM', 'Semua VM di project Anda, termasuk Native VM dan LLM VM.', refresh),
+    heading('Daftar VM', 'Semua VM di project Anda, termasuk Native VM dan LLM VM. Pilih nama VM untuk memantaunya.', refresh),
     overview,
     el('section', { class: 'panel' }, picker, tools, rows));
   function type(vm) {
@@ -88,9 +88,8 @@ export function instancesPage(view, ctx) {
       return tab;
     }));
     rows.replaceChildren(table(['Nama VM', 'Status', 'Jenis', 'Tipe mesin', 'Zona', 'Dibuat'], shown.map(vm => [
-      httpLink('https://console.cloud.google.com/compute/instancesDetail/zones/' +
-        encodeURIComponent(vm.zone) + '/instances/' + encodeURIComponent(vm.name) + '?project=' +
-        encodeURIComponent(current), vm.name),
+      el('a', { href: '#monitor/' + [current, vm.zone, vm.name].map(encodeURIComponent).join('/'),
+        title: 'Pantau ' + vm.name }, vm.name),
       statusPill(vm.status, statuses[vm.status]),
       type(vm), vm.machine, vm.zone,
       vm.created ? new Date(vm.created).toLocaleDateString('id-ID', { dateStyle: 'medium' }) : '—'

@@ -131,6 +131,7 @@ def check_api(api, mock, legacy, password):
     call("/api/cloud/vms", status=401)
     call("/api/cloud/native-vms", status=401)
     call("/api/cloud/instances", status=401)
+    call("/api/cloud/instances/metrics?project=smoke-test&zone=us-central1-a&name=vm", status=401)
     assert call("/api/auth/status")["enabled"]
     call("/api/auth/login", "POST", {"password": "invalid"}, status=401)
     call("/api/auth/login", "POST", {"password": password})
@@ -138,6 +139,11 @@ def check_api(api, mock, legacy, password):
 
     cloud = call("/api/cloud/models")
     call("/api/cloud/instances?project=1234", status=400)
+    monitor = "/api/cloud/instances/metrics?project=smoke-test&zone=us-central1-a&name=vm"
+    call(monitor.replace("us-central1-a", "a/b"), status=400)
+    call(monitor.replace("name=vm", "name=../vm"), status=400)
+    call(monitor + "&hours=5", status=400)
+    call("/api/cloud/monitoring/enable", "POST", {"project": "smoke-test", "confirm": False}, status=400)
     call("/api/cloud/instances", status=403, headers={"Origin": "https://other.example"})
     check_oauth(api)
     assert cloud["deployments"] == [] and "asia-southeast2" in cloud["regions"]

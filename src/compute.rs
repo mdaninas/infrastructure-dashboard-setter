@@ -292,6 +292,18 @@ pub async fn enable_quota_api(State(st): State<Shared>, Json(input): Json<Enable
     .await
 }
 
+pub async fn enable_monitoring(State(st): State<Shared>, Json(input): Json<EnableChecks>) -> Reply {
+    if !input.confirm {
+        return Err(bad("Konfirmasikan aktivasi Cloud Monitoring API."));
+    }
+    enable_services(
+        &st,
+        &input.project,
+        &["services", "enable", "monitoring.googleapis.com"],
+    )
+    .await
+}
+
 async fn enable_services(st: &Shared, requested: &str, args: &[&str]) -> Reply {
     let (project, account) = identity(st).await?;
     if requested != project {

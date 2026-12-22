@@ -14,6 +14,7 @@ import {
 import { chatPage, clearChatDrafts, discardChatDraft } from './pages/chat.js';
 import { llmPage, providerPage, serverPage } from './pages/admin.js';
 import { instancesPage } from './pages/instances.js';
+import { monitorPage } from './pages/monitor.js';
 import { nativePage } from './pages/native.js';
 import { orb } from './orb.js';
 
@@ -25,7 +26,8 @@ const nav = [
   ['chat', 'Chat', 'chat'],
   ['providers', 'Provider', 'provider', 'Provider'],
   ['server', 'Server', 'server', 'Server'],
-  ['settings', 'Pengaturan', 'settings']
+  ['settings', 'Pengaturan', 'settings'],
+  ['monitor', 'Monitoring VM', 'metrics']
 ];
 let auth = {},
   activeRoute,
@@ -72,10 +74,13 @@ const current = () => {
   if (page === 'instances' && id && ['chat','transcribe'].includes(child)) {
     return { page: 'chat', speech: child === 'transcribe', vm: decodeURIComponent(id), id: conversation ? decodeURIComponent(conversation) : '' };
   }
+  if (page === 'monitor' && conversation) {
+    return { page, id: '', target: { project: id, zone: child, name: conversation } };
+  }
   // The estimator moved into LLM VM. Old #specs links open it there.
   if (page === 'specs') return { page: 'llm', id: 'specs' };
   return {
-    page: nav.some(([key]) => key === page) ? page : 'instances',
+    page: page !== 'monitor' && nav.some(([key]) => key === page) ? page : 'instances',
     id: id ? decodeURIComponent(id) : ''
   };
 };
@@ -268,12 +273,12 @@ async function renderPage() {
   const control = new AbortController();
   activeRoute = control;
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
-  const { page, id, vm, speech } = current();
+  const { page, id, vm, speech, target } = current();
   const [, , glyph] = nav.find(([key]) => key === page);
   const label = speech ? 'Transkripsi suara' : nav.find(([key]) => key === page)[1];
   document.title = label + ' · ' + (auth.app_name || 'LLM Dashboard');
-  // Chat opens from a VM or a provider, so its parent page stays marked.
-  const parent = vm ? 'llm' : page === 'chat' ? 'providers' : page;
+  // Chat and monitoring open from another page, so that page stays marked.
+  const parent = vm ? 'llm' : page === 'chat' ? 'providers' : page === 'monitor' ? 'instances' : page;
   for (const a of document.querySelectorAll('.appbar [data-page], .mainnav [data-page]')) {
     if (a.dataset.page === parent) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -296,6 +301,7 @@ async function renderPage() {
     id,
     vm,
     speech,
+    target,
     chatRoot: chatRoot(vm),
     scope: scopeQuery(vm),
     draftPrefix: vm ? 'vm/' + vm + '/' : '',
@@ -313,6 +319,7 @@ async function renderPage() {
     else
       await {
         instances: instancesPage,
+        monitor: monitorPage,
         native: nativePage,
         llm: llmPage,
         chat: chatPage,

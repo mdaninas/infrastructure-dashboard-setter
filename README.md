@@ -73,12 +73,26 @@ The launcher verifies the release archive against its SHA-256 checksum, extracts
 
 The dashboard opens on **Daftar VM** (VM list). The summary shows how many VMs are active, with one colored block per VM. Next to it are the running **Native VM** and ready **LLM VM** counts, which link to their pages. A dash means that the data has not loaded.
 
-The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter with **Aktif**, **Proses** or **Mati**, or select a VM name to inspect it in Google Cloud Console. The **Jenis** (type) column marks VMs created by this dashboard as **Native VM** or **LLM VM** and links to the page that controls them. Other VMs are listed as **Lainnya** and are view-only. The list updates every 15 seconds while the page is open, or select **Segarkan**.
+The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter with **Aktif**, **Proses** or **Mati**, or select a VM name to [monitor it](#monitor-a-vm). The **Jenis** (type) column marks VMs created by this dashboard as **Native VM** or **LLM VM** and links to the page that controls them. Other VMs are listed as **Lainnya** and are view-only. The list updates every 15 seconds while the page is open, or select **Segarkan**.
 
 - In Cloud Shell, the launcher reads the [project selected in the console](https://docs.cloud.google.com/shell/docs/how-cloud-shell-works) at startup. It uses [gcloud compute instances list](https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/list) under your authorized Cloud Shell account. Restart the launcher after switching projects. People signed in to this dashboard can see that inventory.
 - On other hosts, [connect Google Cloud](#connect-google-cloud) and select or enter a project. The dashboard uses the [Compute Engine aggregated list API](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/aggregatedList). Enable the Compute Engine API and grant the selected identity `compute.instances.list`. A connection error and an empty project have separate messages.
 
 Status labels in the VM and deployment lists are green for running or ready, amber for work in progress, red for failed, and gray for stopped.
+
+### Monitor a VM
+
+Select a VM name in **Daftar VM**. The page shows current CPU, memory, disk space and GPU use, charts for the last hour, 6 hours, 24 hours or 7 days, and the VM's machine type, IP addresses and start time. It refreshes every minute while open. Google publishes the data with a delay of a few minutes, and a gap in a chart means that no data was recorded, for example while the VM was off. **Buka di Google Cloud** opens the VM in the console.
+
+| Data | Requirement |
+| --- | --- |
+| CPU, network and disk activity | None. Compute Engine records them for every VM |
+| Memory | None on E2 machines. Other machines need the Ops Agent |
+| Disk space and GPU | [Ops Agent](https://docs.cloud.google.com/monitoring/agent/ops-agent/installation) in the VM |
+
+The Ops Agent also needs [credentials to send metrics](https://docs.cloud.google.com/monitoring/agent/ops-agent/authorization), such as a service account with the Monitoring Metric Writer role. VMs created by this dashboard have no service account, so attach one before you install the agent.
+
+The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/custom-metrics/reading-metrics). If the API is off, a Cloud Shell dashboard offers **Aktifkan Cloud Monitoring API** and asks for confirmation. The account needs `compute.instances.get`, `monitoring.timeSeries.list` and `serviceusage.services.use`. Reads are [free for the first 1 million time series per billing account](https://cloud.google.com/products/observability/pricing). Each refresh returns at most 10.
 
 ### Estimate model requirements
 

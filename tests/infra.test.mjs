@@ -5,6 +5,7 @@ import { allowsChatImages, chatContent } from '../static/js/pages/chat.js';
 import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
+import { ceiling, newest, rate, segments } from '../static/js/chart.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
 
 const base = { ...example, bits: 16, tokens: 8192, parallel: 1, capacity: 24, reserve: 15 };
@@ -259,4 +260,13 @@ test('lookup fetches public metadata only and tolerates a gated config', async t
   assert.equal(model.cache, null);
   fetch.mock.mockImplementation(async () => ({ ok: false }));
   await assert.rejects(loadModel('owner/absent'), /Metadata/);
+});
+test('usage charts keep round scales and break the line while a VM is off', () => {
+  assert.deepEqual([0, 1000, 1001, 4200, 73].map(ceiling), [1000, 1000, 2000, 5000, 100]);
+  assert.equal(rate(1500), '1,5 KB/s');
+  assert.equal(rate(2e13), '20.000 GB/s');
+  assert.deepEqual(segments([[60, 1], [120, 2], [300, 3]], 60), [[[60, 1], [120, 2]], [[300, 3]]]);
+  assert.equal(newest([[60, 5]], 600, 60), 5);
+  assert.equal(newest([[60, 5]], 900, 60), null);
+  assert.equal(newest([], 900, 60), null);
 });
