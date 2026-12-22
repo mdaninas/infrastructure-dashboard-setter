@@ -4,6 +4,13 @@ Deploy a language model on Google Cloud, connect a provider, and chat from your 
 
 Run the dashboard directly in Google Cloud Shell for interactive use or on a CPU-only VM for longer sessions. Connect it to a hosted provider such as Hugging Face or a private Cloud Run service for inference.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/daftar-vm-dark.webp">
+  <img src="docs/images/daftar-vm-light.webp" alt="Daftar VM page with metric tiles for active VMs, ready models, deployments in progress and providers above the model deployments and the VM inventory">
+</picture>
+
+*The **Daftar VM** page with sample data. The interface is in Indonesian and has light and dark themes.*
+
 | Where are you starting? | Start here |
 | --- | --- |
 | Google Cloud Shell | [Run the dashboard in your current session](#google-cloud-quickstart) |
@@ -62,10 +69,14 @@ The launcher verifies the release archive against its SHA-256 checksum, extracts
 
 ### View existing VMs
 
-The dashboard opens on **Daftar VM** (VM list). The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter by status, or select a VM name to inspect it in Google Cloud Console. **Segarkan** refreshes the list. The separate **Model di Compute Engine** panel controls only inference VMs created by this dashboard. **Native Infra** controls plain VMs created there.
+The dashboard opens on **Daftar VM** (VM list). Tiles at the top count active VMs (**VM aktif**), ready models (**Model siap**), deployments in progress (**Sedang disiapkan**) and enabled providers (**Provider aktif**). A dash means that the data has not loaded.
+
+The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter by status, or select a VM name to inspect it in Google Cloud Console. **Segarkan** refreshes the list. The separate **Model di Compute Engine** panel controls only inference VMs created by this dashboard. **Native Infra** controls plain VMs created there.
 
 - In Cloud Shell, the launcher reads the [project selected in the console](https://docs.cloud.google.com/shell/docs/how-cloud-shell-works) at startup. It uses [gcloud compute instances list](https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/list) under your authorized Cloud Shell account. Restart the launcher after switching projects. People signed in to this dashboard can see that inventory.
 - On other hosts, [connect Google Cloud](#connect-google-cloud) and select or enter a project. The dashboard uses the [Compute Engine aggregated list API](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/aggregatedList). Enable the Compute Engine API and grant the selected identity `compute.instances.list`. A connection error and an empty project have separate messages.
+
+Status labels in the VM and deployment lists are green for running or ready, amber for work in progress, red for failed, and gray for stopped.
 
 ### Estimate model requirements
 
@@ -357,10 +368,16 @@ The dashboard saves deployment status in SQLite and resumes monitoring after a r
 
 | Page | What you can do |
 | --- | --- |
-| **Daftar VM** | Inspect existing Compute Engine instances and their power states. |
+| **Daftar VM** | See the overview tiles, manage model deployments on Compute Engine, and search the VM inventory. |
+| **Native Infra** | Create and manage [plain VMs](#create-a-vm-without-a-model) and copy their SSH commands. |
+| **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
 | **Cek spek minimum** | Estimate memory and disk requirements before deployment. |
-| **Buka Chat** | Open a deployment's own conversation history from **Daftar VM**. For external models, use **Provider → Buka Chat**. |
-| **Server & VM** | Monitor resource usage, manage deployments, and configure optional VM power controls. |
+| **Server & VM** | Monitor the dashboard server's CPU, memory, disk and GPU, manage Compute Engine and Cloud Run deployments, and configure optional VM power controls. |
+| **Pengaturan** | Choose the system, light or dark theme, and sign out. |
+
+Chat has no sidebar entry. Select **Buka Chat** on a deployment in **Daftar VM** to open its own conversation history. For external models, use **Provider → Buka Chat**.
+
+Usage bars on **Server & VM** turn amber at 75% and red at 90%. On phones, the sidebar becomes a menu and each VM in the inventory appears as a labeled block.
 
 ## Update and back up
 
