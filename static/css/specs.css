@@ -1,72 +1,106 @@
-.spec-model, .spec-result { gap: 13px; }
-.spec-lookup, .spec-grid {
+.spec-model {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
+  gap: 14px;
+}
+.spec-lookup {
+  display: flex;
+  gap: 8px;
+  padding: 7px;
+  border-radius: 999px;
+  background: var(--surface);
+}
+.spec-lookup:focus-within {
+  outline: 2px solid var(--strong-line);
+}
+.spec-lookup input {
+  flex: 1;
+  height: 46px;
+  padding-inline: 20px;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+}
+.spec-lookup .btn {
+  min-height: 46px;
+  padding-inline: 22px;
 }
 .spec-grid {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
   align-items: start;
-  gap: 12px;
+  gap: 14px;
+}
+.spec-grid > .panel {
+  gap: 18px;
 }
 .spec-source, .spec-fit, .spec-legend {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 13px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
-.spec-fit { color: var(--ink); font-weight: 600; }
+.spec-fit { color: var(--ok); font-weight: 600; }
 .spec-fit.short { color: var(--bad); }
-.spec-total { color: var(--muted); font-variant-numeric: tabular-nums; }
+.spec-total { color: var(--muted); font-size: 18px; font-variant-numeric: tabular-nums; }
 .spec-total strong {
-  font-size: clamp(25px, 2.6vw, 38px);
-  font-weight: 640;
-  letter-spacing: -0.045em;
   color: var(--ink);
+  font-size: clamp(40px, 5vw, 68px);
+  font-weight: 540;
+  line-height: 1;
+  letter-spacing: -0.055em;
 }
 .spec-result { --kv: #7082d5; --buffer: #899399; }
-.spec-bar { display: flex; overflow: hidden; height: 12px; border-radius: 4px; }
+.spec-bar { display: flex; gap: 4px; height: 34px; }
+.spec-bar span { min-width: 5px; border-radius: 9px; }
 .spec-bar span, .spec-legend small::before { background: var(--accent); }
 .spec-bar span:nth-child(2), .spec-legend div:nth-child(2) small::before { background: var(--kv); }
 .spec-bar span:nth-child(3), .spec-legend div:nth-child(3) small::before { background: var(--buffer); }
-.spec-legend { justify-content: space-between; color: var(--ink); }
+.spec-legend { gap: 10px 34px; color: var(--ink); }
 .spec-legend small { display: block; font-size: 12px; }
 .spec-legend small::before {
   content: '';
   display: inline-block;
   width: 8px;
   height: 8px;
-  margin-right: 6px;
-  border-radius: 2px;
+  margin-right: 7px;
+  border-radius: 50%;
 }
-.spec-machine { background: var(--soft); border-radius: var(--radius); padding: 12px 15px; }
-.spec-result h3 { margin-block: 4px; }
-.spec-compare { display: grid; gap: 3px; }
+.spec-machine { padding: 16px 18px; border-radius: 14px; background: var(--soft); }
+.spec-result h3 { margin-block: 3px; }
+.spec-compare {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
 .spec-compare button {
   display: grid;
-  grid-template-columns: 1fr 1fr 0.8fr;
-  padding: 7px 10px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius);
+  gap: 3px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: none;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
-  font-size: 13px;
   text-align: left;
 }
-.spec-compare button :last-child { text-align: right; font-size: inherit; }
-.spec-compare button[aria-pressed=true] { background: var(--soft); border-color: var(--line); }
-.spec-compare button:hover { border-color: var(--strong-line); }
-.spec-method { color: var(--muted); font-size: 13px; }
-.spec-method summary { font-weight: 600; color: var(--ink); }
-.spec-method p { margin-top: 9px; }
-@media (max-width: 1040px) {
+.spec-compare strong { font-size: 14px; }
+.spec-compare button[aria-pressed=true] { border-color: var(--ink); background: var(--soft); }
+.spec-compare button:hover { border-color: var(--muted); }
+.spec-method { padding-inline: 4px; color: var(--muted); font-size: 13px; }
+.spec-method p { max-width: 80ch; margin-top: 9px; }
+@media (min-width: 1001px) {
+  .spec-result { position: sticky; top: 80px; }
+}
+@media (max-width: 1000px) {
   .spec-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
-  .spec-lookup { grid-template-columns: minmax(0, 1fr); }
-  .server-page .page-heading { flex-wrap: wrap; }
-  .spec-compare button { font-size: 12px; padding: 8px 5px; }
+  .spec-lookup { padding: 5px; }
+  .spec-lookup input { padding-inline: 14px; font-size: 14px; }
+  .spec-lookup .btn { width: 46px; padding: 0; font-size: 0; gap: 0; }
+  .spec-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

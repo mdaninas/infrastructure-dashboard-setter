@@ -331,7 +331,7 @@ async fn update_provider(
 ) -> Reply {
     let mut p = provider(&st, &id)?;
     if p.is_managed() {
-        return Err(bad("Kelola layanan ini melalui halaman Server & VM."));
+        return Err(bad("Kelola layanan ini melalui halaman LLM VM."));
     }
     edit_provider(&mut p, input)?;
     providers::save(&st, &p, false)?;
@@ -341,7 +341,7 @@ async fn update_provider(
 async fn delete_provider(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
     let p = provider(&st, &id)?;
     if p.is_managed() {
-        return Err(bad("Hapus deployment melalui halaman Server & VM."));
+        return Err(bad("Hapus deployment melalui halaman LLM VM."));
     }
     if p.builtin {
         return Err(bad("Provider bawaan hanya dapat dinonaktifkan"));

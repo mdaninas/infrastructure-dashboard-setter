@@ -1,4 +1,4 @@
-import { api, button, dialog, el, field, group, icon, idPath, notify, opt, statusPill, store } from '../ui.js';
+import { api, button, chips, dialog, el, field, group, icon, idPath, notify, opt, statusPill, store } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { cloudAccess, showGoogleResult } from './cloud-access.js';
 import { cloudProject } from './cloud-project.js';
@@ -23,7 +23,7 @@ export function cloudModels(ctx) {
   const deploy = button('Deploy model', 'plus', () => openCreate(), 'primary');
   deploy.disabled = true;
   const refreshButton = button('Segarkan deployment', 'refresh', refresh, 'icon-only');
-  const element = el('section', { class: 'panel list-panel cloud-panel', 'aria-labelledby': 'cloud-model-heading' },
+  const element = el('section', { class: 'panel cloud-panel', 'aria-labelledby': 'cloud-model-heading' },
     el('div', { class: 'section-head' },
       el('div', {}, el('h2', { id: 'cloud-model-heading' }, 'Model di Cloud Run'),
         el('p', { class: 'muted' }, 'Jalankan model di layanan Cloud Run privat milik project Anda.')),
@@ -40,11 +40,11 @@ export function cloudModels(ctx) {
     if (row.status === 'failed' && catalog.auth.available)
       actions.append(button('Coba lagi', 'refresh', () => openCreate(row), 'small'));
     if (row.status !== 'deleting')
-      actions.append(button('Hapus', 'trash', () => openDelete(row), 'small danger'));
+      actions.append(button('Hapus', 'trash', () => openDelete(row), 'small icon-only quiet danger'));
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.service), status),
-      el('p', { class: 'cloud-where' }, presets.find(p => p.id === row.model)?.label || row.model,
-        ' · ', row.project, ' / ', row.region),
+      el('p', { class: 'cloud-model' }, presets.find(p => p.id === row.model)?.label || row.model),
+      chips(row.project, row.region),
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       actions);
   }

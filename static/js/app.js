@@ -12,19 +12,20 @@ import {
   idPath
 } from './ui.js';
 import { chatPage, clearChatDrafts, discardChatDraft } from './pages/chat.js';
-import { providerPage, serverPage } from './pages/admin.js';
+import { llmPage, providerPage, serverPage } from './pages/admin.js';
 import { specsPage } from './pages/specs.js';
 import { instancesPage } from './pages/instances.js';
 import { nativePage } from './pages/native.js';
 
 const root = document.querySelector('#app');
 const nav = [
-  ['instances', 'Daftar VM', 'monitor'],
-  ['native', 'Native Infra', 'cube'],
+  ['instances', 'Daftar VM', 'table', 'Daftar VM'],
+  ['native', 'Native VM', 'cube', 'Native VM'],
+  ['llm', 'LLM VM', 'chat', 'LLM VM'],
   ['chat', 'Chat', 'chat'],
-  ['providers', 'Provider', 'provider'],
-  ['specs', 'Cek spek minimum', 'gpu'],
-  ['server', 'Server & VM', 'server'],
+  ['providers', 'Provider', 'provider', 'Provider'],
+  ['specs', 'Cek spek minimum', 'gpu', 'Spek'],
+  ['server', 'Server', 'server', 'Server'],
   ['settings', 'Pengaturan', 'settings']
 ];
 let auth = {},
@@ -40,7 +41,6 @@ let historyHost,
   searchButton,
   providerCount,
   main,
-  crumb,
   banner,
   mobileNav,
   menuButton;
@@ -88,13 +88,13 @@ function setDrawer(open) {
   if (visible) {
     mobileNav.setAttribute('role', 'dialog');
     mobileNav.setAttribute('aria-modal', 'true');
-    mobileNav.setAttribute('aria-label', 'Menu dashboard');
+    mobileNav.setAttribute('aria-label', 'Riwayat chat');
   } else {
     mobileNav.removeAttribute('role');
     mobileNav.removeAttribute('aria-modal');
     mobileNav.removeAttribute('aria-label');
   }
-  main.closest('.workspace').inert = visible;
+  for (const node of document.querySelectorAll('.appbar, .mainnav, #workspace')) node.inert = visible;
   document.body.classList.toggle('drawer-open', visible);
 }
 function closeNav() {
@@ -104,7 +104,7 @@ function closeNav() {
 }
 function openNav() {
   setDrawer(true);
-  mobileNav.querySelector('.drawer-close').focus();
+  mobileNav.querySelector('.history-close').focus();
 }
 narrowScreen.addEventListener('change', () => setDrawer(false));
 function newChat() {
@@ -178,8 +178,8 @@ async function fetchProviders() {
   const list = (await api('/providers')).filter(p => !p.id.startsWith('gcp-vm-'));
   if (providerCount) {
     const count = list.filter((p) => p.enabled).length;
-    providerCount.textContent = count + ' provider aktif';
-    providerCount.closest('a').dataset.active = String(count > 0);
+    providerCount.textContent = count || '';
+    providerCount.title = count + ' provider aktif';
   }
   return list;
 }
@@ -191,6 +191,7 @@ function renderVm(vm) {
       : vm.status || 'Compute Engine'
     : 'Server lokal';
   vmLabel.textContent = state;
+  vmLabel.closest('a').title = 'Server dashboard: ' + state;
   vmLabel.closest('a').dataset.state = vm.on_gce && vm.status !== 'RUNNING' ? 'idle' : 'online';
   const seconds = vm.autostop?.seconds_until_stop;
   const warn =
@@ -267,14 +268,10 @@ async function renderPage() {
   const [, , glyph] = nav.find(([key]) => key === page);
   const label = speech ? 'Transkripsi suara' : nav.find(([key]) => key === page)[1];
   document.title = label + ' · ' + (auth.app_name || 'LLM Dashboard');
-  crumb.replaceChildren(
-    icon('table', 16),
-    vm ? el('a', { href: '#instances' }, 'Daftar VM') : el('span', {}, 'Ruang kerja'),
-    icon('chevron', 12),
-    el('strong', {}, label)
-  );
-  for (const a of document.querySelectorAll('.nav-link')) {
-    if (a.dataset.page === (vm ? 'instances' : page)) a.setAttribute('aria-current', 'page');
+  // Chat opens from a VM or a provider, so its parent page stays marked.
+  const parent = vm ? 'llm' : page === 'chat' ? 'providers' : page;
+  for (const a of document.querySelectorAll('.appbar [data-page], .mainnav [data-page]')) {
+    if (a.dataset.page === parent) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
   historyVersion++;
@@ -282,8 +279,7 @@ async function renderPage() {
   historySearch.value = '';
   historySearch.hidden = true;
   searchButton.setAttribute('aria-expanded', 'false');
-  historyHost.closest('.history-block').hidden = page !== 'chat' || !!speech;
-  mobileNav.querySelector('.nav-create').hidden = page !== 'chat' || !!speech;
+  mobileNav.hidden = menuButton.hidden = page !== 'chat' || !!speech;
   paintHistory();
   if (page === 'chat') guarded(refreshHistory);
   const view = el(
@@ -314,6 +310,7 @@ async function renderPage() {
       await {
         instances: instancesPage,
         native: nativePage,
+        llm: llmPage,
         chat: chatPage,
         providers: providerPage,
         specs: specsPage,
@@ -334,45 +331,6 @@ async function renderPage() {
 function shell() {
   const session = ++generation;
   clearInterval(vmTimer);
-  const sidebar = el('aside', { class: 'sidebar', 'aria-label': 'Panel navigasi' });
-  const shade = el('div', { class: 'nav-shade', 'aria-hidden': 'true', onclick: closeNav });
-  mobileNav = el(
-    'div',
-    { class: 'nav-wrap', id: 'menu-dashboard' },
-    sidebar,
-    shade
-  );
-  sidebar.append(
-    el(
-      'div',
-      { class: 'sidebar-mast' },
-      brand(),
-      button('Tutup menu', 'close', closeNav, 'drawer-close icon-only quiet')
-    ),
-    button('Chat baru', 'plus', newChat, 'nav-create')
-  );
-  const navLinks = (items, label) =>
-    el(
-      'nav',
-      { class: 'nav-list', 'aria-label': label },
-      el('h2', { class: 'nav-caption' }, label),
-      items.map(([page, label, glyph]) =>
-        el(
-          'a',
-          { href: '#' + page, class: 'nav-link', 'data-page': page },
-          icon(glyph),
-          label
-        )
-      )
-    );
-  sidebar.append(
-    navLinks(nav.slice(0, 6).filter(([page]) => page !== 'chat'), 'Ruang kerja'),
-    navLinks(nav.slice(6), 'Konfigurasi')
-  );
-  sidebar.addEventListener('click', (event) => {
-    const link = event.target.closest('a');
-    if (link && mobileNav.classList.contains('open')) closeNav();
-  });
   historySearch = el('input', {
     type: 'search',
     id: 'history-search',
@@ -401,31 +359,43 @@ function shell() {
   searchButton.setAttribute('aria-keyshortcuts', 'Control+k Meta+k');
   searchButton.setAttribute('aria-expanded', 'false');
   historyHost = el('div', { class: 'history-list' });
-  sidebar.append(
+  mobileNav = el(
+    'div',
+    { class: 'history-wrap', id: 'chat-history', hidden: true },
     el(
       'nav',
       { class: 'history-block', 'aria-label': 'Riwayat chat' },
       el(
         'div',
         { class: 'history-title' },
-        el('h2', { class: 'nav-caption' }, 'Riwayat chat'),
-        searchButton
+        el('h2', {}, 'Riwayat chat'),
+        searchButton,
+        button('Tutup riwayat', 'close', closeNav, 'history-close icon-only quiet')
       ),
+      button('Chat baru', 'plus', newChat),
       historySearch,
       historyHost
+    ),
+    el('div', { class: 'nav-shade', 'aria-hidden': 'true', onclick: closeNav })
+  );
+  mobileNav.addEventListener('click', (event) => {
+    if (event.target.closest('a')) closeNav();
+  });
+  providerCount = el('span', { class: 'nav-count' });
+  const mainNav = el(
+    'nav',
+    { class: 'mainnav', 'aria-label': 'Navigasi utama' },
+    nav.filter(([, , , short]) => short).map(([page, label, glyph, short]) =>
+      el(
+        'a',
+        { href: '#' + page, class: 'nav-link', 'data-page': page },
+        icon(glyph, 20),
+        el('span', { class: 'long' }, label),
+        el('span', { class: 'short' }, short),
+        page === 'providers' ? providerCount : null
+      )
     )
   );
-  providerCount = el('span', {});
-  sidebar.append(
-    el(
-      'a',
-      { class: 'sidebar-status', href: '#providers' },
-      el('span', { class: 'provider-symbol' }, icon('provider', 16)),
-      providerCount,
-      icon('chevron', 14)
-    )
-  );
-  crumb = el('div', { class: 'breadcrumb' });
   vmLabel = el('span', {}, 'Server');
   themeControl = button(
     'Ganti tema',
@@ -437,24 +407,22 @@ function shell() {
     'icon-only quiet'
   );
   theme();
-  menuButton = button('Buka menu', 'menu', openNav, 'icon-only mobile-toggle');
-  menuButton.setAttribute('aria-controls', 'menu-dashboard');
+  menuButton = button('Buka riwayat chat', 'clock', openNav, 'icon-only quiet history-toggle');
+  menuButton.setAttribute('aria-controls', 'chat-history');
   menuButton.setAttribute('aria-expanded', 'false');
   const top = el(
     'header',
-    { class: 'topbar' },
-    group(
+    { class: 'appbar' },
+    brand(),
+    mainNav,
+    el(
+      'div',
+      { class: 'appbar-tools' },
+      el('a', { href: '#server', class: 'top-status' }, el('span', { class: 'status-dot' }), vmLabel),
       menuButton,
-      crumb
-    ),
-    group(
-      el(
-        'a',
-        { href: '#server', class: 'top-status' },
-        el('span', { class: 'status-dot' }),
-        vmLabel
-      ),
-      themeControl
+      themeControl,
+      el('a', { href: '#settings', class: 'btn icon-only quiet', 'data-page': 'settings', title: 'Pengaturan', 'aria-label': 'Pengaturan' },
+        icon('settings'))
     )
   );
   banner = el('div', { class: 'vm-banner', hidden: true });
@@ -472,7 +440,7 @@ function shell() {
       },
       'Ke konten utama'
     ),
-    el('div', { class: 'layout' }, mobileNav, el('div', { class: 'workspace' }, top, banner, main))
+    el('div', { class: 'layout' }, top, banner, el('div', { class: 'workspace' }, mobileNav, main))
   );
   setDrawer(false);
   const tick = async () => {
@@ -528,7 +496,8 @@ function login() {
     error,
     submit
   );
-  root.replaceChildren(el('main', { class: 'login' }, form));
+  root.replaceChildren(el('main', { class: 'login' },
+    el('img', { class: 'login-art', src: '/img/orbit.webp', alt: '', width: 640, height: 640 }), form));
   password.focus();
 }
 window.addEventListener('session-ended', () => {

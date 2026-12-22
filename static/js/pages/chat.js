@@ -3,7 +3,6 @@ import {
   icon,
   button,
   group,
-  heading,
   field,
   dialog,
   api,
@@ -180,7 +179,7 @@ export async function chatPage(view, ctx) {
   const picker = vm ? null : modelPicker(providers, doc, signal);
   const hasProvider = vm ? vm.status === 'ready' : providers.some((p) => p.enabled);
   function targetModel() {
-    if (!hasProvider) throw new Error(vm ? 'Nyalakan VM dari Daftar VM terlebih dahulu.' : 'Aktifkan provider.');
+    if (!hasProvider) throw new Error(vm ? 'Nyalakan VM dari halaman LLM VM terlebih dahulu.' : 'Aktifkan provider.');
     return fixed || picker.value();
   }
   const draftKey = () => ctx.draftPrefix + (doc.id || '');
@@ -378,8 +377,8 @@ export async function chatPage(view, ctx) {
               )
             )
           )
-        : hasProvider ? null : vm ? el('a', { class: 'btn', href: '#instances' }, 'Daftar VM') : el('div', { class: 'actions chat-connect' },
-            el('a', { class: 'btn primary', href: '#server' }, icon('server', 16), 'Deploy model ke GCP'),
+        : hasProvider ? null : vm ? el('a', { class: 'btn', href: '#llm' }, 'LLM VM') : el('div', { class: 'actions chat-connect' },
+            el('a', { class: 'btn primary', href: '#llm' }, icon('server', 16), 'Deploy model ke GCP'),
             el('a', { class: 'btn', href: '#providers' }, icon('provider', 16), 'Hubungkan provider'))
     );
   }
@@ -631,12 +630,12 @@ export async function chatPage(view, ctx) {
     el('div', { class: 'chat-compose-actions' }, group(file, attach, voice.button, status), group(keyHint, send))
   );
   view.replaceChildren(
-    vm ? heading(vm.name, vm.project + ' · ' + vm.zone, el('a', { class: 'btn small', href: '#instances' }, 'Daftar VM'))
-      : heading('Chat provider', 'Percakapan dengan provider eksternal.'),
     el(
       'section',
       { class: 'chat-room', 'aria-label': 'Ruang percakapan' },
-      el('div', { class: 'chat-toolbar' }, vm
+      el('header', { class: 'chat-toolbar' },
+        el('div', { class: 'chat-id' }, el('h1', {}, vm ? vm.name : 'Chat provider'),
+          el('p', {}, vm ? vm.project + ' · ' + vm.zone : 'Percakapan dengan provider eksternal')), vm
         ? el('div', { class: 'vm-chat-model' }, el('small', {}, hasProvider ? 'Model VM' : 'VM belum siap'), el('strong', { title: vm.model }, vm.model))
         : picker.view, group(singleInput ? null : settingsButton, more)),
       stage,

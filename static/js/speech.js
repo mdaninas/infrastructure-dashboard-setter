@@ -182,7 +182,7 @@ export function transcriptionPage(view, vm, signal) {
     if (recorder?.state === 'recording') recorder.stop();
     reset();
   }, { once: true });
-  view.replaceChildren(heading(vm.name, vm.model, el('a', {class:'btn',href:'#instances'}, 'Daftar VM')),
+  view.replaceChildren(heading(vm.name, vm.model, el('a', {class:'btn',href:'#llm'}, 'LLM VM')),
     panel('Transkripsi suara', info, output, group(record, button('Salin teks', 'copy', async () => {
       try { await navigator.clipboard.writeText(output.value); notify('Transkrip disalin.'); }
       catch { output.select(); notify('Tekan Ctrl+C untuk menyalin.'); }

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 mode=${1:-remote}
 case "$mode" in
     remote|gpu) ;;
-    cpu) echo "Profil Ollama lokal sudah dihapus. Gunakan mode remote lalu buat model di Server & VM." >&2; exit 2 ;;
+    cpu) echo "Profil Ollama lokal sudah dihapus. Gunakan mode remote lalu buat model di LLM VM." >&2; exit 2 ;;
     *) echo "Pemakaian: bash setup-vm.sh remote|gpu" >&2; exit 2 ;;
 esac
 if [[ ! -f .env ]]; then

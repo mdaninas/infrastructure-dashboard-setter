@@ -1,4 +1,4 @@
-import { api, el, group, button, field, opt, dialog, idPath, notify, httpLink, statusPill } from '../ui.js';
+import { api, el, group, button, field, opt, dialog, idPath, notify, httpLink, chips, statusPill } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -114,14 +114,14 @@ export function quotaDetails(gpu, region, { regional, global, remaining }) {
     el('small', {}, 'Semua region · ' + line(global)));
 }
 
-export function computeModels(ctx, inventoryChanged = () => {}, onData = () => {}) {
+export function computeModels(ctx) {
   const { signal } = ctx;
   const rows = el('div', { class: 'cloud-deployments' });
   const info = el('p', { class: 'muted' }, 'Memeriksa akun Cloud Shell…');
   const error = el('p', { class: 'inline-error', role: 'alert' });
   const create = button('Buat VM & deploy model', 'plus', open, 'primary');
   create.disabled = true;
-  const section = el('section', { class: 'panel list-panel cloud-panel' },
+  const section = el('section', { class: 'panel cloud-panel' },
     el('div', { class: 'section-head' }, el('div', {}, el('h2', {}, 'Model di Compute Engine'), info),
       group(button('Segarkan VM model', 'refresh', refresh, 'icon-only'), create)), error, rows);
   let catalog, timer, version = 0, signature;
@@ -136,11 +136,10 @@ export function computeModels(ctx, inventoryChanged = () => {}, onData = () => {
     if (signature !== undefined && next !== signature) {
       clearCatalog();
       ctx.fetchProviders().catch(() => {});
-      inventoryChanged();
     }
     signature = next;
-    rows.replaceChildren(...data.deployments.map(card));
-    onData(data.deployments, data.deployments.filter(isBusy).length);
+    rows.replaceChildren(...(data.deployments.length ? data.deployments.map(card)
+      : [el('p', { class: 'cloud-empty' }, 'Belum ada model di Compute Engine.')]));
   }
   async function refresh() {
     const ticket = ++version;
@@ -167,16 +166,20 @@ export function computeModels(ctx, inventoryChanged = () => {}, onData = () => {
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));
-      actions.append(control('delete', 'danger'));
+      actions.append(button(labels.delete, 'trash',
+        () => powerDialog(row, 'delete', { signal, done: refresh }), 'small icon-only quiet danger'));
     }
     const step = steps.indexOf(row.status);
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.name),
         statusPill(row.status, stages[row.status])),
-      el('p', { class: 'cloud-where' }, row.project, ' · ', row.zone, ' · ', row.machine, ' · ', row.disk + ' GB'),
-      el('p', {}, row.model),
-      row.task === 'vision' ? el('small', {}, 'Chat multimodal · Teks dan gambar') : null,
-      step >= 0 && step < steps.length - 1 ? el('progress', { max: steps.length, value: step + 1, 'aria-label': stages[row.status] }) : null,
+      el('p', { class: 'cloud-model' }, row.model),
+      chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB',
+        row.task === 'vision' && 'Teks dan gambar'),
+      step >= 0 && step < steps.length - 1
+        ? el('div', { class: 'steps', role: 'progressbar', 'aria-label': stages[row.status],
+          'aria-valuemin': 0, 'aria-valuemax': steps.length, 'aria-valuenow': step + 1 },
+          steps.map((_, i) => el('span', { class: i < step ? 'done' : i === step ? 'now' : '' }))) : null,
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' },
         'VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,

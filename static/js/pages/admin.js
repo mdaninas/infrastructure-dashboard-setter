@@ -7,6 +7,7 @@ import {
   panel,
   heading,
   metric,
+  gauge,
   field,
   opt,
   dialog,
@@ -194,7 +195,7 @@ export async function providerPage(view, ctx) {
         if (p.managed) {
           if (p.enabled && p.models.length)
             controls.append(button('Pakai di Chat', 'chat', () => useCloudModel(p.id, p.models[0]), 'small primary'));
-          controls.append(el('a', { class: 'btn small', href: '#server' }, icon('server', 15), 'Kelola deployment'));
+          controls.append(el('a', { class: 'btn small', href: '#llm' }, icon('server', 15), 'Kelola deployment'));
         } else if (p.id === 'huggingface' && !p.has_key) {
           controls.append(button('Hubungkan', 'provider', () => connectHuggingFace(p), 'small primary'));
         } else if (!p.enabled) {
@@ -263,7 +264,7 @@ export async function providerPage(view, ctx) {
     heading(
       'Provider',
       'Kelola koneksi ke server model yang kompatibel dengan OpenAI.',
-      el('a', { class: 'btn primary', href: '#server' }, icon('server', 17), 'Deploy model ke GCP'),
+      el('a', { class: 'btn primary', href: '#llm' }, icon('server', 17), 'Deploy model ke GCP'),
       button('Tambah provider', 'plus', () => editor())
     ),
     cards
@@ -491,13 +492,22 @@ export async function metricsPage(view, ctx) {
   await Promise.all([stats(), logs()]);
 }
 
+export function llmPage(view, ctx) {
+  view.replaceChildren(
+    heading('LLM VM', 'Buat VM yang langsung menjalankan model, lalu buka chat dari sini.',
+      el('a', { href: '#specs', class: 'btn' }, icon('gpu'), 'Cek spek minimum')),
+    computeModels(ctx),
+    cloudModels(ctx)
+  );
+}
+
 export async function serverPage(view, ctx) {
   const [system, vm] = await Promise.all([
     api('/system', { signal: ctx.signal }),
     api('/vm', { signal: ctx.signal })
   ]);
   if (ctx.signal.aborted) return;
-  const resources = el('section', { class: 'metrics-grid', 'aria-label': 'Resource server dashboard' }),
+  const resources = el('section', { class: 'gauges', 'aria-label': 'Resource server dashboard' }),
     vmInfo = el('div', { class: 'stack' });
   let current = vm,
     refreshing = false;
@@ -610,33 +620,14 @@ export async function serverPage(view, ctx) {
     );
   }
   function drawSystem(s) {
-    const item = (label, pct, detail) => {
-      const tile = metric(label, num(pct) + '%');
-      tile.classList.add('resource');
-      tile.dataset.level = pct >= 90 ? 'bad' : pct >= 75 ? 'busy' : 'ok';
-      tile.append(el('progress', { max: 100, value: pct || 0, 'aria-label': label }), el('small', {}, detail));
-      return tile;
-    };
     resources.replaceChildren(
-      item('CPU', s.cpu_percent, s.cpu_count + ' CPU logis'),
-      item('Memori', s.mem_percent, num(s.mem_used_gb) + ' / ' + num(s.mem_total_gb) + ' GB'),
-      item('Disk data', s.disk_percent, num(s.disk_used_gb) + ' / ' + num(s.disk_total_gb) + ' GB'),
+      gauge('CPU', s.cpu_percent, s.cpu_count + ' CPU logis'),
+      gauge('Memori', s.mem_percent, num(s.mem_used_gb) + ' / ' + num(s.mem_total_gb) + ' GB'),
+      gauge('Disk data', s.disk_percent, num(s.disk_used_gb) + ' / ' + num(s.disk_total_gb) + ' GB'),
       ...(s.gpus.length
-        ? s.gpus.map((g) =>
-            item(
-              g.name,
-              g.util,
-              num(g.mem_used_mb) +
-                ' / ' +
-                num(g.mem_total_mb) +
-                ' MB · ' +
-                num(g.temp_c) +
-                ' °C · ' +
-                num(g.power_w) +
-                ' W'
-            )
-          )
-        : [metric('GPU', 0, 'terdeteksi')])
+        ? s.gpus.map((g) => gauge(g.name, g.util, num(g.mem_used_mb) + ' / ' + num(g.mem_total_mb) + ' MB · ' +
+          num(g.temp_c) + ' °C · ' + num(g.power_w) + ' W'))
+        : [gauge('GPU', null, 'Tidak terdeteksi')])
     );
   }
   async function refresh() {
@@ -678,14 +669,11 @@ export async function serverPage(view, ctx) {
   );
   view.replaceChildren(
     heading(
-      'Server & VM',
-      'Deploy model ke Google Cloud dan pantau server dashboard.',
-      el('a', { href: '#specs', class: 'btn' }, icon('gpu'), 'Cek spek minimum'),
+      'Server',
+      'Pantau server yang menjalankan dashboard ini dan atur kapan VM-nya mati.',
       button('Segarkan', 'refresh', () => guarded(refresh))
     ),
     resources,
-    computeModels(ctx),
-    cloudModels(ctx),
     el(
       'div',
       { class: 'server-grid' },

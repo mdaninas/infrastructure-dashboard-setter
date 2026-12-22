@@ -45,9 +45,8 @@ export function specsPage(view, ctx) {
   }, 'small');
   view.replaceChildren(
     heading('Cek spek minimum', 'Perkirakan kebutuhan inferensi teks sebelum membuat VM atau layanan baru.'),
-    el('section', { class: 'panel spec-model' },
-      el('div', { class: 'section-head' }, el('h2', {}, 'Model Hugging Face'), group(demo, manual)),
-      lookup, error, source),
+    el('section', { class: 'spec-model', 'aria-label': 'Model Hugging Face' },
+      lookup, error, el('div', { class: 'section-head' }, source, group(demo, manual))),
     workspace,
     el('details', { class: 'spec-method' },
       el('summary', {}, 'Cara hitung dan batas estimasi'),

@@ -97,6 +97,25 @@ export const panel = (title, ...body) =>
 export const metric = (label, value, note = '', live = false) =>
   el('div', { class: 'metric' }, el('span', {}, label),
     el('strong', { class: live ? 'live' : '' }, value ?? '—', note ? el('small', {}, note) : null));
+export const chips = (...items) =>
+  el('ul', { class: 'chips' }, items.filter(Boolean).map((item) => el('li', {}, item)));
+// Ring for a percentage. The number stays as text, so the drawing is decorative.
+export function gauge(label, percent, detail) {
+  const length = 2 * Math.PI * 38;
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  ring.setAttribute('viewBox', '0 0 86 86');
+  ring.setAttribute('aria-hidden', 'true');
+  for (const part of percent > 0 ? [1, Math.min(percent, 100) / 100] : [1]) {
+    const circle = document.createElementNS(ring.namespaceURI, 'circle');
+    for (const key of ['cx', 'cy']) circle.setAttribute(key, 43);
+    circle.setAttribute('r', 38);
+    circle.setAttribute('stroke-dasharray', part * length + ' ' + length);
+    ring.append(circle);
+  }
+  return el('article', { class: 'gauge', 'data-level': percent >= 90 ? 'bad' : percent >= 75 ? 'busy' : 'ok' },
+    el('div', { class: 'gauge-ring' }, ring, el('strong', {}, percent == null ? '—' : num(percent, 0) + '%')),
+    el('div', {}, el('h2', {}, label), el('small', {}, detail)));
+}
 export const heading = (text, description, ...actions) =>
   el(
     'header',

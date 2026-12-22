@@ -7,21 +7,20 @@
 
 .provider-heading h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1.25;
 }
 
 .provider-mark {
   display: grid;
   place-items: center;
-  width: 35px;
-  height: 35px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
   background: var(--soft);
   color: var(--ink);
-  font-size: 13px;
-  font-weight: 750;
+  font-size: 14px;
+  font-weight: 650;
 }
 
 .provider-state {
@@ -52,10 +51,6 @@
 }
 
 .provider-card .url-line {
-  padding: 8px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg);
   overflow-wrap: anywhere;
 }
 
@@ -66,8 +61,7 @@
 
 .provider-card .actions {
   margin-block-start: auto;
-  padding-block-start: 12px;
-  border-block-start: 1px solid var(--line);
+  padding-block-start: 8px;
 }
 
 .provider-test {
@@ -190,66 +184,109 @@
 }
 
 .cloud-panel > .section-head p {
+  margin-top: 5px;
   color: var(--muted);
   font-size: 13px;
-  margin-top: 4px;
 }
-.cloud-empty, .cloud-spec {
+.cloud-deployments {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 350px), 1fr));
+  gap: 14px;
+}
+.cloud-empty {
+  grid-column: 1 / -1;
   margin: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--soft);
-  padding: 14px 16px;
+  padding: 30px 24px;
+  border: 1px dashed var(--strong-line);
+  border-radius: var(--card);
+  color: var(--muted);
+  text-align: center;
 }
-.cloud-empty, .cloud-where, .cloud-spec p, .cloud-access p {
+.cloud-spec {
+  margin: 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--soft);
+}
+.cloud-spec p, .cloud-access p {
   color: var(--muted);
   font-size: 13px;
-}
-.list-panel .cloud-access {
-  margin-top: 14px;
-}
-.list-panel .cloud-empty {
-  margin-block: 14px;
 }
 .cloud-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   min-width: 0;
-  margin-inline: calc(-1 * var(--panel-x));
-  padding: 11px var(--panel-x);
+  padding: 22px;
+  border-radius: var(--card);
+  background: var(--surface);
   overflow-wrap: anywhere;
 }
-.cloud-row + .cloud-row {
-  border-top: 1px solid var(--line);
-}
-.cloud-row > * {
-  grid-column: 1;
-}
 .cloud-row > .section-head {
-  justify-content: flex-start;
-  gap: 9px;
+  flex-wrap: nowrap;
+  align-items: flex-start;
 }
-.cloud-row h3, .cloud-row p {
-  margin: 0;
+.cloud-row h3 {
+  font-size: 19px;
+  letter-spacing: -0.03em;
 }
 .cloud-row p {
-  margin-top: 3px;
   font-size: 13px;
 }
+.cloud-row .cloud-model {
+  margin-top: -8px;
+  color: var(--muted);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 12px;
+}
+.steps {
+  display: flex;
+  gap: 4px;
+}
+.steps span {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line);
+}
+.steps .done {
+  background: var(--busy);
+}
+.steps .now {
+  background: var(--busy);
+  animation: step-now 1.4s ease-in-out infinite alternate;
+}
+@keyframes step-now {
+  to { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .steps .now { animation: none; opacity: 0.6; }
+}
 .cloud-row > .actions {
-  grid-column: 2;
-  grid-row: 1 / span 6;
-  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: 6px;
 }
-.cloud-row progress {
-  max-width: 360px;
-  height: 4px;
-  margin-block: 5px 3px;
+.cloud-row > .actions .danger {
+  margin-left: auto;
 }
-.cloud-row .vm-ssh {
-  margin-top: 5px;
+.vm-ssh {
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: var(--bg);
+  font: 12px/1.55 'IBM Plex Mono', Consolas, monospace;
 }
 @media (max-width: 700px) {
   .cloud-row {
@@ -392,10 +429,10 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  gap: 14px;
+  padding: 20px 22px;
+  border-radius: var(--card);
+  background: var(--surface);
 }
 .cloud-access > div:first-child { flex: 1 1 230px; }
 .cloud-access p { margin: 4px 0 0; }

@@ -472,7 +472,7 @@ pub async fn callback(
     headers: HeaderMap,
 ) -> Response {
     let outcome = complete(&st, cb, &headers).await;
-    let mut response = Redirect::to(&format!("/?google_auth={outcome}#server")).into_response();
+    let mut response = Redirect::to(&format!("/?google_auth={outcome}#llm")).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

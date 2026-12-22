@@ -1,4 +1,4 @@
-import { api, el, group, guarded, button, field, opt, dialog, heading, empty, notify, httpLink, copyText, statusPill } from '../ui.js';
+import { api, el, group, guarded, button, field, opt, dialog, heading, notify, httpLink, chips, copyText, statusPill } from '../ui.js';
 import { costDetails, inRegion, labels, powerDialog, quotaDetails, readyToDeploy, vmCost, vmPricing } from './compute.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -20,8 +20,8 @@ export function nativePage(view, ctx) {
   const create = button('Buat VM', 'plus', () => createDialog(), 'primary');
   create.disabled = true;
   view.replaceChildren(
-    heading('Native Infra', 'Buat VM Compute Engine kosong tanpa model LLM. Anda bebas memasang aplikasi sendiri.'),
-    el('section', { class: 'panel list-panel cloud-panel' },
+    heading('Native VM', 'Buat VM Compute Engine kosong tanpa model LLM. Anda bebas memasang aplikasi sendiri.'),
+    el('section', { class: 'panel cloud-panel' },
       el('div', { class: 'section-head' }, el('div', {}, el('h2', {}, 'VM Anda'), info),
         group(button('Segarkan VM', 'refresh', () => refresh(), 'icon-only'), create)), error, rows));
   let catalog, timer, version = 0;
@@ -33,7 +33,7 @@ export function nativePage(view, ctx) {
     info.textContent = data.project ? data.project + ' · ' + data.account
       : 'Coba pilihan mesin dan estimasi biaya. Pembuatan VM hanya tersedia di Cloud Shell.';
     rows.replaceChildren(...(data.deployments.length ? data.deployments.map(card)
-      : [empty('Belum ada VM. Pilih Buat VM untuk memulai.')]));
+      : [el('p', { class: 'cloud-empty' }, 'Belum ada VM. Pilih Buat VM untuk memulai.')]));
   }
   async function refresh() {
     const ticket = ++version;
@@ -61,7 +61,8 @@ export function nativePage(view, ctx) {
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));
-      actions.append(control('delete', 'danger'));
+      actions.append(button(labels.delete, 'trash',
+        () => powerDialog(row, 'delete', { signal, done: refresh }), 'small icon-only quiet danger'));
     }
     const image = catalog.images.find(i => i.id === row.image)?.name || row.image;
     const link = 'https://console.cloud.google.com/compute/instancesDetail/zones/' + encodeURIComponent(row.zone) +
@@ -69,7 +70,7 @@ export function nativePage(view, ctx) {
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.provisioned ? httpLink(link, row.name) : row.name),
         statusPill(row.status, stages[row.status])),
-      el('p', { class: 'cloud-where' }, [row.zone, row.machine, row.disk + ' GB', image].join(' · ')),
+      chips(image, row.zone, row.machine, row.disk + ' GB'),
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       row.status === 'ready' ? el('code', { class: 'vm-ssh' }, sshCommand(row)) : null,
       row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' },

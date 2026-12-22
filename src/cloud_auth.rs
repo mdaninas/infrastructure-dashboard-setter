@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 
 const METADATA: &str = "http://metadata.google.internal/computeMetadata/v1";
 const CLOUD_PLATFORM: &str = "https://www.googleapis.com/auth/cloud-platform";
-const CONNECT: &str = "Hubungkan akun Google pada halaman Server & VM atau pasang service account pada host dashboard.";
+const CONNECT: &str = "Hubungkan akun Google pada halaman LLM VM atau pasang service account pada host dashboard.";
 const SHELL_LOGIN: &str = "Akun Google Cloud Shell belum siap. Jalankan gcloud auth login atau pilih Authorize saat Cloud Shell meminta izin, lalu segarkan halaman.";
 
 #[derive(Clone)]
