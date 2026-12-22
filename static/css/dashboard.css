@@ -310,8 +310,8 @@ main:focus {
   background: none;
   color: var(--muted);
 }
-.theme-options .btn:hover:not(:disabled),
-.segments .btn:hover:not(:disabled) {
+.theme-options .btn:hover:not(:disabled, [aria-pressed='true']),
+.segments .btn:hover:not(:disabled, [aria-pressed='true']) {
   color: var(--ink);
 }
 .theme-options .btn[aria-pressed='true'],

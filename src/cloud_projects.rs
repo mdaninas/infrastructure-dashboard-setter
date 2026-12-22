@@ -58,18 +58,37 @@ pub fn configured_invoker() -> Result<Option<String>, String> {
     Ok(Some(email))
 }
 
+/// Names the host and the reason. The URL and token stay out of the message.
+fn unreachable(error: reqwest::Error) -> AppError {
+    let host = error
+        .url()
+        .and_then(|u| u.host_str())
+        .unwrap_or("Google Cloud")
+        .to_owned();
+    if error.is_timeout() {
+        return AppError(
+            StatusCode::GATEWAY_TIMEOUT,
+            format!("{host} tidak menjawab tepat waktu. Coba segarkan."),
+        );
+    }
+    let error = error.without_url();
+    let mut cause: &dyn std::error::Error = &error;
+    while let Some(next) = cause.source() {
+        cause = next;
+    }
+    AppError(
+        StatusCode::BAD_GATEWAY,
+        format!("Gagal menghubungi {host}: {cause}"),
+    )
+}
+
 pub async fn google_json(request: RequestBuilder, access: &str) -> ApiResult<Value> {
     let response = request
         .bearer_auth(access)
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|_| {
-            AppError(
-                StatusCode::BAD_GATEWAY,
-                "Gagal menghubungi Google Cloud.".into(),
-            )
-        })?;
+        .map_err(unreachable)?;
     let status = response.status();
     let body: Value = response.json().await.unwrap_or(Value::Null);
     if status.is_success() && body.is_object() {

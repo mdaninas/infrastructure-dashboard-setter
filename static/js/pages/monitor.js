@@ -59,14 +59,15 @@ export function monitorPage(view, ctx) {
         yes, button('Batal', null, () => drawError(data)));
     }));
     message.replaceChildren(el('section', { class: 'panel' },
-      el('h2', {}, data.disabled ? 'Cloud Monitoring belum aktif' : 'Grafik belum dapat dimuat'),
+      el('h2', {}, data.disabled ? 'Cloud Monitoring belum aktif'
+        : data.series ? 'Sebagian grafik belum dapat dimuat' : 'Grafik belum dapat dimuat'),
       el('p', { class: data.disabled ? 'muted' : 'inline-error' }, data.disabled
         ? 'Grafik pemakaian memerlukan Cloud Monitoring API di project ini.' +
           (data.can_enable ? '' : ' Aktifkan API itu di Google Cloud Console, lalu segarkan.')
         : data.error), actions));
   }
 
-  function drawAbout(vm, series) {
+  function drawAbout(vm, series, failed) {
     const date = (value) => value ? new Date(value).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : null;
     const facts = [
       ['Tipe mesin', vm.machine], ['vCPU', vm.cpus], ['Memori', vm.memory_mb ? num(vm.memory_mb / 1024) + ' GiB' : null],
@@ -75,8 +76,9 @@ export function monitorPage(view, ctx) {
       ['Terakhir dinyalakan', date(vm.started)], ['Dibuat', date(vm.created)]
     ].filter(([, value]) => value);
     const missing = series?.cpu.length ? [
-      series.memory.length ? null : 'memori', series.disk.length ? null : 'ruang disk',
-      vm.gpus.length && !series.gpu.length ? 'GPU' : null].filter(Boolean) : [];
+      series.memory.length || failed('memory') ? null : 'memori',
+      series.disk.length || failed('disk') ? null : 'ruang disk',
+      !vm.gpus.length || series.gpu.length || failed('gpu') ? null : 'GPU'].filter(Boolean) : [];
     about.replaceChildren(
       el('section', { class: 'panel' }, el('h2', {}, 'Detail VM'),
         el('dl', { class: 'facts' }, facts.flatMap(([label, value]) => [el('dt', {}, label), el('dd', {}, String(value))]))),
@@ -89,7 +91,8 @@ export function monitorPage(view, ctx) {
   }
 
   function draw(data) {
-    const { vm, end, step, error } = data;
+    const { vm, end, step } = data;
+    const failed = (key) => data.failed?.some((name) => key === 'memory' ? name.includes('memory') : name === key);
     // Google sends times as text.
     const series = data.series && Object.fromEntries(Object.entries(data.series).map(([key, points]) =>
       [key, points.map(([time, value]) => [Date.parse(time) / 1000, value])]));
@@ -97,12 +100,13 @@ export function monitorPage(view, ctx) {
     updated.textContent = 'Diperbarui ' + new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) +
       ' · Data Google terlambat beberapa menit';
     drawError(data);
-    drawAbout(vm, series);
-    gauges.hidden = plots.hidden = !!error;
-    if (error) return;
+    drawAbout(vm, series, failed);
+    gauges.hidden = plots.hidden = !series;
+    if (!series) return;
     const running = vm.status === 'RUNNING';
     const now = (key) => running ? newest(series[key], end, step) : null;
     const note = (key, detail, needsAgent) => !running ? 'VM tidak aktif' : now(key) != null ? detail
+      : failed(key) ? 'Gagal dimuat'
       : needsAgent ? 'Perlu Ops Agent' : 'Belum ada data';
     const e2 = vm.machine.startsWith('e2-');
     gauges.replaceChildren(

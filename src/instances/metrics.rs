@@ -2,7 +2,7 @@
 use super::*;
 use crate::cloud_projects::google_json;
 use axum::http::StatusCode;
-use futures_util::future::join_all;
+use futures_util::{StreamExt, stream};
 
 const COMPUTE: &str = "https://compute.googleapis.com/compute/v1";
 const MONITORING: &str = "https://monitoring.googleapis.com/v3";
@@ -221,18 +221,46 @@ impl Google<'_> {
                 ("aggregation.crossSeriesReducer", reducer),
                 ("fields", "timeSeries.points"),
             ]);
-            let request = self.http.get(url).header("x-goog-user-project", project);
-            match google_json(request, self.token).await {
-                Ok(body) => Ok((*key, points(&body))),
+            let send = || {
+                let request = self.http.get(url.clone()).header("x-goog-user-project", project);
+                google_json(request, self.token)
+            };
+            let mut result = send().await;
+            // A dropped connection is often temporary.
+            if matches!(&result, Err(e) if e.0 == StatusCode::BAD_GATEWAY) {
+                result = send().await;
+            }
+            match result {
+                Ok(body) => Ok((*key, Ok(points(&body)))),
                 // The project has never received this metric.
-                Err(e) if e.0 == StatusCode::NOT_FOUND => Ok((*key, vec![])),
-                Err(e) => Err(e),
+                Err(e) if e.0 == StatusCode::NOT_FOUND => Ok((*key, Ok(vec![]))),
+                // Permission and API errors apply to every metric.
+                Err(e) if e.0.is_client_error() => Err(e),
+                Err(e) => Ok((*key, Err(e))),
             }
         });
-        let mut found = join_all(requests)
-            .await
-            .into_iter()
-            .collect::<ApiResult<std::collections::HashMap<_, _>>>()?;
+        // Collected first: a lazy closure stream does not satisfy the handler's Send bound.
+        let requests: Vec<_> = requests.collect();
+        let results: Vec<ApiResult<_>> = stream::iter(requests).buffered(4).collect().await;
+        let mut found = std::collections::HashMap::new();
+        let mut failed = vec![];
+        let mut failure = None;
+        for result in results {
+            match result? {
+                (key, Ok(rows)) => {
+                    found.insert(key, rows);
+                }
+                (key, Err(e)) => {
+                    failed.push(key);
+                    failure = Some(e);
+                }
+            }
+        }
+        if found.is_empty()
+            && let Some(e) = failure
+        {
+            return Err(e);
+        }
         let mut take = |key: &str| found.remove(key).unwrap_or_default();
         let scale =
             |rows: Vec<(String, f64)>| rows.into_iter().map(|(t, v)| (t, v * 100.0)).collect();
@@ -243,7 +271,8 @@ impl Google<'_> {
             "cpu": cpu, "memory": if agent.is_empty() { balloon } else { agent },
             "disk": take("disk"), "gpu": take("gpu"),
             "received": take("received"), "sent": take("sent"),
-            "disk_read": take("disk_read"), "disk_write": take("disk_write")
+            "disk_read": take("disk_read"), "disk_write": take("disk_write"),
+            "failed": failed, "failure": failure.map(|e| e.1)
         }))
     }
 }
@@ -283,15 +312,24 @@ pub async fn read(State(st): State<Shared>, Query(input): Query<Target>) -> ApiR
     )?;
     let range = range.ok_or_else(invalid)?;
     let text = |key: &str| range[key].as_str().unwrap_or_default();
-    let series = google
+    let mut series = google
         .series(&input.project, &id, text("start"), text("end"), step)
         .await;
+    let mut take = |key: &str| {
+        let series = series.as_mut().ok().and_then(Value::as_object_mut);
+        series.and_then(|s| s.remove(key)).unwrap_or(Value::Null)
+    };
+    let (failed, failure) = (take("failed"), take("failure"));
     // VM details stay useful when Cloud Monitoring is off or not permitted.
-    let error = series.as_ref().err().map(|e| e.1.clone());
+    let error = series
+        .as_ref()
+        .err()
+        .map(|e| e.1.clone())
+        .or_else(|| failure.as_str().map(str::to_owned));
     let disabled = error.as_ref().is_some_and(|e| e.contains("it is disabled"));
     Ok(Json(json!({
         "vm": vm, "start": start, "end": end, "step": step,
-        "series": series.as_ref().ok(), "error": error,
+        "series": series.as_ref().ok(), "failed": failed, "error": error,
         "disabled": disabled, "can_enable": disabled && shell.is_some()
     })))
 }
@@ -395,5 +433,51 @@ mod tests {
         assert_eq!(series["memory"][1], json!(["2026-01-01T00:02:00Z", 25.0]));
         assert_eq!(series["disk"], json!([]));
         assert_eq!(series["received"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn retries_dropped_requests_and_keeps_the_other_charts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CPU: AtomicUsize = AtomicUsize::new(0);
+        let app = Router::new().route(
+            "/projects/demo-project/timeSeries",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                let filter = &q["filter"];
+                let down = filter.contains("sent_bytes")
+                    || filter.contains("cpu/") && CPU.fetch_add(1, Ordering::SeqCst) == 0;
+                if down {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(Json(json!({"timeSeries":[{"points":[
+                    {"interval":{"endTime":"t"},"value":{"doubleValue":0.5}}]}]})))
+            }),
+        );
+        let base = serve(app).await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut google = Google {
+            http: &http,
+            compute: &base,
+            monitoring: &base,
+            token: "fake",
+        };
+        let series = google
+            .series("demo-project", "42", "a", "b", 60)
+            .await
+            .unwrap();
+        assert_eq!(series["cpu"], json!([["t", 50.0]]));
+        assert_eq!(series["failed"], json!(["sent"]));
+        assert!(series["failure"].is_string());
+        // Port 9 has no listener, so nothing loads and the message names the host.
+        google.monitoring = "http://127.0.0.1:9";
+        let error = google
+            .series("demo-project", "42", "a", "b", 60)
+            .await
+            .unwrap_err();
+        assert!(
+            error.1.starts_with("Gagal menghubungi 127.0.0.1: "),
+            "{}",
+            error.1
+        );
+        assert!(!error.1.contains("filter"), "{}", error.1);
     }
 }
