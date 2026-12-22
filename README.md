@@ -6,7 +6,7 @@ Run the dashboard directly in Google Cloud Shell for interactive use or on a CPU
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/daftar-vm-dark.webp">
-  <img src="docs/images/daftar-vm-light.webp" alt="Daftar VM page with metric tiles for active VMs, ready models, deployments in progress and providers above the model deployments and the VM inventory">
+  <img src="docs/images/daftar-vm-light.webp" alt="Daftar VM page with the number of active VMs, a color-coded strip with one block per VM, and the VM inventory with a type column">
 </picture>
 
 *The **Daftar VM** page with sample data. The interface is in Indonesian and has light and dark themes.*
@@ -69,9 +69,9 @@ The launcher verifies the release archive against its SHA-256 checksum, extracts
 
 ### View existing VMs
 
-The dashboard opens on **Daftar VM** (VM list). Tiles at the top count active VMs (**VM aktif**), ready models (**Model siap**), deployments in progress (**Sedang disiapkan**) and enabled providers (**Provider aktif**). A dash means that the data has not loaded.
+The dashboard opens on **Daftar VM** (VM list). The summary shows how many VMs are active, with one colored block per VM. Next to it are the running **Native VM** and ready **LLM VM** counts, which link to their pages. A dash means that the data has not loaded.
 
-The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter by status, or select a VM name to inspect it in Google Cloud Console. **Segarkan** refreshes the list. The separate **Model di Compute Engine** panel controls only inference VMs created by this dashboard. **Native Infra** controls plain VMs created there.
+The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter with **Aktif**, **Proses** or **Mati**, or select a VM name to inspect it in Google Cloud Console. The **Jenis** (type) column marks VMs created by this dashboard as **Native VM** or **LLM VM** and links to the page that controls them. Other VMs are listed as **Lainnya** and are view-only. The list updates every 15 seconds while the page is open, or select **Segarkan**.
 
 - In Cloud Shell, the launcher reads the [project selected in the console](https://docs.cloud.google.com/shell/docs/how-cloud-shell-works) at startup. It uses [gcloud compute instances list](https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/list) under your authorized Cloud Shell account. Restart the launcher after switching projects. People signed in to this dashboard can see that inventory.
 - On other hosts, [connect Google Cloud](#connect-google-cloud) and select or enter a project. The dashboard uses the [Compute Engine aggregated list API](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/aggregatedList). Enable the Compute Engine API and grant the selected identity `compute.instances.list`. A connection error and an empty project have separate messages.
@@ -80,7 +80,7 @@ Status labels in the VM and deployment lists are green for running or ready, amb
 
 ### Estimate model requirements
 
-1. Open **Cek spek minimum** (Check minimum specs) from the sidebar or **Daftar VM**. The included [Gemma 4 example](https://huggingface.co/google/gemma-4-26B-A4B-it) works offline.
+1. Open **Cek spek minimum** (Check minimum specs) from the navigation or **LLM VM**. The included [Gemma 4 example](https://huggingface.co/google/gemma-4-26B-A4B-it) works offline.
 2. Paste a public Hugging Face model URL or `owner/model` and select **Baca model**. Your browser requests public model metadata and `config.json` directly from Hugging Face without sending dashboard credentials or downloading weights. For private models or unsupported formats, choose **Input manual**.
 3. Verify the **total** parameter count in billions. For a mixture of experts, include inactive experts. Adjust weight precision, context per session (prompt plus response), parallel sessions, available VRAM in GiB, and runtime reserve.
 4. Compare the estimated VRAM, CPU-only RAM, VM disk, and single-GPU machine suggestion. Select another precision to see whether the model fits. A calculation never provisions infrastructure.
@@ -91,7 +91,7 @@ Allow for runtime overhead (default 15%, at least 1 GiB), 2 GiB extra for the OS
 
 ## Create a VM without a model
 
-Open **Native Infra** in the sidebar to launch an empty Compute Engine VM and install your own software. It needs the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. Elsewhere, the page previews machines and local cost estimates only.
+Open **Native VM** to launch an empty Compute Engine VM and install your own software. It needs the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. Elsewhere, the page previews machines and local cost estimates only.
 
 1. Select **Buat VM**. Choose a name, operating system (Ubuntu 26.04, 24.04 or 22.04 LTS, Debian 13 or 12), region, zone, machine and a boot disk of 10–1,000 GB. Machines range from the shared-core `e2-micro` to `e2-standard-16`, plus T4, L4 and A100 GPUs where the region offers them.
 2. Review the hourly and monthly estimate. CPU machines fall back to local rates if live pricing is unavailable. GPU machines need live prices and one available GPU in the regional and global quota.
@@ -103,9 +103,9 @@ The dashboard installs nothing on these VMs, including NVIDIA drivers, and does 
 
 ## Deploy a model to Compute Engine
 
-Start the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. A running dashboard needs a one-time restart with `python3 ~/cloudshell.py --update` to install a new release. The VM workflow uses the Cloud Shell account and project shown in **Daftar VM**, even when another account is connected for Cloud Run. Anyone who can sign in to this dashboard can create billable VMs and manage these deployments.
+Start the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. A running dashboard needs a one-time restart with `python3 ~/cloudshell.py --update` to install a new release. The VM workflow uses the Cloud Shell account and project shown in **LLM VM**, even when another account is connected for Cloud Run. Anyone who can sign in to this dashboard can create billable VMs and manage these deployments.
 
-1. Open **Daftar VM → Buat VM & deploy model**. Paste a public or gated Hugging Face URL, an `owner/repository` ID or a direct GGUF file link on the main branch. You can also select a quick preset. Without a Cloud Shell login, localhost shows an explicitly labeled offline simulation.
+1. Open **LLM VM → Buat VM & deploy model**. Paste a public or gated Hugging Face URL, an `owner/repository` ID or a direct GGUF file link on the main branch. You can also select a quick preset. Without a Cloud Shell login, localhost shows an explicitly labeled offline simulation.
 2. **Otomatis** prefers CPUs for GGUF weights up to 3 GiB and GPUs for larger models when a compatible machine is available. Pick **GPU NVIDIA** to require a GPU. Check the region, zone, disk, hourly and monthly estimate. Open **Sesuaikan mesin, zona, dan disk** for overrides. The selected region can change when the model changes.
    - The form requests fresh USD prices when you select a machine or zone. If pricing fails for a GGUF on CPU, **Estimasi lokal** shows an estimate from the dashboard's regional rates. You can review it, confirm costs and deploy without enabling the Cloud Billing API. The project still needs active billing.
    - To get live prices, select **Aktifkan API harga dan kuota** and confirm to enable Cloud Billing API and Compute Engine API for the displayed project. Select **Periksa lagi** to refresh prices and quota. The form switches back to GCP rates when available and clears the previous cost confirmation.
@@ -136,7 +136,7 @@ Start the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. A 
 
 #### Request GPU quota
 
-1. Select a GPU machine and region under **Daftar VM → Buat VM & deploy model**. Open **Ajukan kenaikan kuota**. If prompted, confirm **Aktifkan Cloud Quotas API** for the displayed Cloud Shell project. This activation is separate from the Cloud Billing price lookup.
+1. Select a GPU machine and region under **LLM VM → Buat VM & deploy model**. Open **Ajukan kenaikan kuota**. If prompted, confirm **Aktifkan Cloud Quotas API** for the displayed Cloud Shell project. This activation is separate from the Cloud Billing price lookup.
 2. When both limits are insufficient, review the combined form and click **Kirim kedua pengajuan** once. For one L4 in Singapore with both limits at zero, the form proposes **1** globally and **1** for the regional L4 limit. Both limits apply to the same GPU. The dashboard fills in the contact email and drafts an editable justification from the selected model, workload, estimated VRAM, machine, GPU and region. Editing the limits updates the automatic draft. **Isi ulang otomatis** restores it after a manual edit.
    - Google decides each request separately. If one fails, use **Coba lagi** on that scope. The other request keeps its status. For an individual increase, use **Ajukan** next to a scope. When reviewing previous decisions, **Ajukan global & regional** reopens the combined form if both increases are still needed and eligible. Submitting a request does not create a VM.
 3. The dialog shows the latest matching [Google quota preference](https://docs.cloud.google.com/docs/quotas/implement-common-use-cases), tracking ID, decision details and effective Compute Engine limit for each scope. Open the same GPU and region again after a restart to check progress. The status view refreshes every minute during review or while a new limit is taking effect. Select **Periksa status** for an immediate refresh.
@@ -315,7 +315,7 @@ You can also set `HF_TOKEN` or `OPENAI_API_KEY` in `.env` and rerun the installe
 
 ## Deploy to Cloud Run
 
-Open **Server & VM → Model di Cloud Run**. Choose **Qwen2.5 0.5B** or **SmolLM2 360M**. Each model runs on its own private Cloud Run service using Ollama. The service runs at most one instance with 2 vCPUs and 4 GiB of memory, and can scale to zero when idle.
+Open **LLM VM → Model di Cloud Run**. Choose **Qwen2.5 0.5B** or **SmolLM2 360M**. Each model runs on its own private Cloud Run service using Ollama. The service runs at most one instance with 2 vCPUs and 4 GiB of memory, and can scale to zero when idle.
 
 > **Shared access and costs**
 >
@@ -368,16 +368,17 @@ The dashboard saves deployment status in SQLite and resumes monitoring after a r
 
 | Page | What you can do |
 | --- | --- |
-| **Daftar VM** | See the overview tiles, manage model deployments on Compute Engine, and search the VM inventory. |
-| **Native Infra** | Create and manage [plain VMs](#create-a-vm-without-a-model) and copy their SSH commands. |
+| **Daftar VM** | See how many VMs are active and search every VM in the project by name, machine type, zone or status. |
+| **Native VM** | Create and manage [plain VMs](#create-a-vm-without-a-model) and copy their SSH commands. |
+| **LLM VM** | Deploy and manage models on [Compute Engine](#deploy-a-model-to-compute-engine) and [Cloud Run](#deploy-to-cloud-run), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
 | **Cek spek minimum** | Estimate memory and disk requirements before deployment. |
-| **Server & VM** | Monitor the dashboard server's CPU, memory, disk and GPU, manage Compute Engine and Cloud Run deployments, and configure optional VM power controls. |
+| **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. |
 | **Pengaturan** | Choose the system, light or dark theme, and sign out. |
 
-Chat has no sidebar entry. Select **Buka Chat** on a deployment in **Daftar VM** to open its own conversation history. For external models, use **Provider → Buka Chat**.
+Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**.
 
-Usage bars on **Server & VM** turn amber at 75% and red at 90%. On phones, the sidebar becomes a menu and each VM in the inventory appears as a labeled block.
+Usage rings on **Server** turn amber at 75% and red at 90%. On phones, the navigation moves to tabs at the bottom, chat history opens from the clock button, and each VM in the inventory appears as a labeled block.
 
 ## Update and back up
 
@@ -530,7 +531,7 @@ bash deploy/gcp/deploy-starter.sh
 
 Enter the Starter password when prompted. On the dashboard VM, set `STARTER_URL` to the printed URL and `GCP_ENABLE_POWER=true` in `~/llm-dashboard/.env`. Run `bash ~/llm-dashboard/init.sh` to apply the settings.
 
-Use **Server & VM** to configure idle shutdown or type `STOP` to stop the VM manually. In Starter, click **Hidupkan VM** (Start VM). Once the VM is running and the health check passes, click **Buka dashboard** (Open dashboard). The CLI alternative is `bash deploy/gcp/vm-power.sh status`, with `start` and `stop` also available.
+Use **Server** to configure idle shutdown or type `STOP` to stop the VM manually. In Starter, click **Hidupkan VM** (Start VM). Once the VM is running and the health check passes, click **Buka dashboard** (Open dashboard). The CLI alternative is `bash deploy/gcp/vm-power.sh status`, with `start` and `stop` also available.
 
 To test Starter locally, start the dashboard first. In another terminal, run the following command and open [http://127.0.0.1:8081](http://127.0.0.1:8081).
 
