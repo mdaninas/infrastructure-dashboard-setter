@@ -39,6 +39,8 @@ const art = {
   folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v10H3Z"/>',
   play: '<path d="m7 4 13 8-13 8Z"/>',
   check: '<path d="m4 12 5 5L20 6"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  eyeoff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.8M6.5 6.7A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 5.3-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/>',
   logout: '<path d="M10 3H4v18h6m-1-9h12m-4-4 4 4-4 4"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-12 0v11"/>',
   power: '<path d="M12 2v10M7 5a8 8 0 1 0 10 0"/>',
@@ -171,6 +173,9 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
     try {
       error = JSON.parse(raw).error;
     } catch {}
+    // A proxy such as Cloud Shell Web Preview answers with a page when the dashboard is down.
+    if (!error && /^\s*</.test(raw))
+      error = 'Dashboard tidak merespons. Pastikan server-nya masih berjalan, lalu muat ulang halaman ini.';
     throw new Error(error || raw.slice(0, 300) || 'HTTP ' + res.status);
   }
   return res;

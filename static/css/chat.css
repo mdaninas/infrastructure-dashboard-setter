@@ -134,11 +134,8 @@
   padding: 12px 0;
   text-align: center;
 }
-.chat-orbit img {
-  display: block;
-  height: clamp(110px, 24vh, 230px);
-  user-select: none;
-  filter: drop-shadow(0 0 34px rgb(235 0 26 / 24%));
+.chat-orbit {
+  width: clamp(110px, 24vh, 230px);
 }
 .chat-welcome h2 {
   margin-top: 8px;
@@ -315,8 +312,8 @@ textarea.chat-input {
     font-size: 0;
     gap: 0;
   }
-  .chat-orbit img {
-    height: clamp(90px, 19vh, 160px);
+  .chat-orbit {
+    width: clamp(90px, 19vh, 160px);
   }
   .chat-compose-actions .chat-attach {
     width: 36px;

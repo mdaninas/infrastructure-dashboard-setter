@@ -16,6 +16,7 @@ import { llmPage, providerPage, serverPage } from './pages/admin.js';
 import { specsPage } from './pages/specs.js';
 import { instancesPage } from './pages/instances.js';
 import { nativePage } from './pages/native.js';
+import { orb } from './orb.js';
 
 const root = document.querySelector('#app');
 const nav = [
@@ -469,6 +470,15 @@ function login() {
     autocomplete: 'current-password',
     required: true
   });
+  const reveal = button('Tampilkan password', 'eye', () => {
+    const show = password.type === 'password';
+    password.type = show ? 'text' : 'password';
+    const label = show ? 'Sembunyikan password' : 'Tampilkan password';
+    reveal.replaceChildren(icon(show ? 'eyeoff' : 'eye'));
+    reveal.title = label;
+    reveal.setAttribute('aria-label', label);
+    password.focus();
+  }, 'icon-only quiet');
   const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Masuk', icon('arrow'));
   const error = el('p', { role: 'alert', class: 'inline-error' });
   const form = el(
@@ -492,12 +502,12 @@ function login() {
     },
     brand(),
     el('h1', {}, 'Masuk ke workspace'),
-    field('Password dashboard', password),
+    el('div', { class: 'login-password' }, field('Password dashboard', password), reveal),
     error,
     submit
   );
   root.replaceChildren(el('main', { class: 'login' },
-    el('img', { class: 'login-art', src: '/img/orbit.webp', alt: '', width: 640, height: 640 }), form));
+    orb('login-art'), form));
   password.focus();
 }
 window.addEventListener('session-ended', () => {

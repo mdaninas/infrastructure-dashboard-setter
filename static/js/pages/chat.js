@@ -16,6 +16,7 @@ import {
 import { modelPicker, stream, applyEvent, formatted, textContent } from '../models.js';
 
 import { dictation, transcriptionPage } from '../speech.js';
+import { orb } from '../orb.js';
 
 const samples = [
   [
@@ -342,9 +343,7 @@ export async function chatPage(view, ctx) {
     return el(
       'div',
       { class: 'chat-welcome' },
-      el('div', { class: 'chat-orbit', 'aria-hidden': 'true' },
-        el('img', { src: '/img/orbit.webp', alt: '', draggable: 'false' })
-      ),
+      orb('chat-orbit'),
       el('h2', {}, 'Apa yang ingin Anda uji?'),
       el(
         'p',
