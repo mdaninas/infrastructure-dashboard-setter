@@ -15,9 +15,9 @@ import tarfile
 import tempfile
 
 
-RELEASE = "https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download"
+RELEASE = "https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download"
 PACKAGE = "llm-dashboard-linux-amd64.tar.gz"
-IMAGE = "ghcr.io/mdaninas/llm-opensource-infra-setter:sha-"
+IMAGE = "ghcr.io/mdaninas/infrastructure-dashboard-setter:sha-"
 
 
 def download(name, target):

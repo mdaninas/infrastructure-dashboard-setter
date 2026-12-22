@@ -14,7 +14,7 @@ fi
     fail "The VM package requires Linux x86_64 (amd64)."
 [[ -n ${HOME:-} && -d $HOME && -w $HOME ]] || fail "A writable home directory is required."
 
-base=https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download
+base=https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download
 pkg=llm-dashboard-linux-amd64.tar.gz
 dest="$HOME/llm-dashboard"
 files=(init.sh .env.example Caddyfile docker-compose.yml deploy/gcp/setup-vm.sh images.tar)

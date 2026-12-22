@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BASH = os.environ.get("BASH_EXE", "bash")
 PACKAGE = "llm-dashboard-linux-amd64.tar.gz"
-RELEASE = "https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download"
+RELEASE = "https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download"
 
 
 class InstallTest(unittest.TestCase):

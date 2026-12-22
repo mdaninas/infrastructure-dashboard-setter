@@ -24,7 +24,7 @@ Run the dashboard **inside your current [Cloud Shell](https://console.cloud.goog
 1. At the `@cloudshell` prompt, install the [launcher](cloudshell.py) from the latest successful release. If you have already installed it, use the update command below.
 
    ```sh
-   curl -fsSL https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download/cloudshell.py -o ~/cloudshell.py.new &&
+   curl -fsSL https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download/cloudshell.py -o ~/cloudshell.py.new &&
    mv ~/cloudshell.py.new ~/cloudshell.py &&
    python3 ~/cloudshell.py --update
    ```
@@ -34,7 +34,7 @@ Run the dashboard **inside your current [Cloud Shell](https://console.cloud.goog
 4. Keep the process running. In the Cloud Shell toolbar, select **Web Preview → Preview on port 8080**. Sign in with the password you chose and click **Masuk**.
 5. [Review your VMs](#plan-infrastructure) or use **Cek spek minimum** to size a model. To send a prompt, [connect a provider](#try-hugging-face) or [deploy a model to Cloud Run](#deploy-to-cloud-run). Cloud Run uses your Cloud Shell account automatically, so you don't need to set up Google sign-in.
 
-**Update from GitHub.** Each push to `main` starts the [release workflow](https://github.com/mdaninas/llm-opensource-infra-setter/actions/workflows/package.yml). Once it succeeds, press `Ctrl+C` in the dashboard terminal and run this command. It verifies the latest published package, replaces the cached server with its embedded web interface, and starts it using your existing password and database.
+**Update from GitHub.** Each push to `main` starts the [release workflow](https://github.com/mdaninas/infrastructure-dashboard-setter/actions/workflows/package.yml). Once it succeeds, press `Ctrl+C` in the dashboard terminal and run this command. It verifies the latest published package, replaces the cached server with its embedded web interface, and starts it using your existing password and database.
 
 ```sh
 python3 ~/cloudshell.py --update
@@ -199,10 +199,10 @@ The installer supports **Ubuntu or Debian x86_64 (amd64)** with systemd, SSH, `s
 **On the VM**, run this command for private access, including Cloud Shell Web Preview. If you have a public domain, use the HTTPS option below instead.
 
 ```bash
-setup=$(curl -fsSL https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download/install.sh) && bash -c "$setup"
+setup=$(curl -fsSL https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download/install.sh) && bash -c "$setup"
 ```
 
-The [installer](install.sh) downloads the [latest VM package](https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest), verifies its SHA-256 checksum, extracts it to `~/llm-dashboard`, and runs `init.sh`. It installs Docker and Compose if needed, loads the bundled dashboard and Caddy images, and waits for `/api/health` to respond before showing the dashboard URL.
+The [installer](install.sh) downloads the [latest VM package](https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest), verifies its SHA-256 checksum, extracts it to `~/llm-dashboard`, and runs `init.sh`. It installs Docker and Compose if needed, loads the bundled dashboard and Caddy images, and waits for `/api/health` to respond before showing the dashboard URL.
 
 <details>
 <summary>Install with a public HTTPS domain</summary>
@@ -210,7 +210,7 @@ The [installer](install.sh) downloads the [latest VM package](https://github.com
 Point your domain to the VM's external IP and allow inbound TCP ports 80 and 443. Replace `llm.example.org` with your domain, without `https://`, in the command below.
 
 ```bash
-setup=$(curl -fsSL https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download/install.sh) && bash -c "$setup" -- llm.example.org
+setup=$(curl -fsSL https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download/install.sh) && bash -c "$setup" -- llm.example.org
 ```
 
 [Caddy](https://caddyserver.com/docs/automatic-https) obtains the HTTPS certificate. For an existing private installation, see [how to change the access settings](#update-and-back-up).
@@ -224,7 +224,7 @@ If you copied both release files into your home directory, skip the two `curl` l
 
 ```bash
 cd "$HOME"
-base=https://github.com/mdaninas/llm-opensource-infra-setter/releases/latest/download
+base=https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download
 pkg=llm-dashboard-linux-amd64.tar.gz
 
 curl -fSL "$base/$pkg" -o "$pkg" &&
@@ -389,7 +389,7 @@ COOKIE_SECURE=true
 | VM preview is blank or unreachable | Check that the [SSH tunnel](#connect-over-ssh) is open and the preview port is 8080. On the VM, run `curl -fsS http://localhost/api/health`. If it returns `"ok":true`, repeat the [Caddy command for Web Preview](#cloud-shell-web-preview). |
 | SSH cannot forward port 8080 | Change `127.0.0.1:8080` to `127.0.0.1:8081` in the SSH command and choose port 8081 in Web Preview. Leave the VM destination at `127.0.0.1:80`. |
 | `curl: command not found` | Run `sudo apt-get update && sudo apt-get install -y curl ca-certificates`, then retry the installer. |
-| The checksum fails | Download the archive and its matching `.sha256` file from the same [release](https://github.com/mdaninas/llm-opensource-infra-setter/releases) and verify again before extracting. |
+| The checksum fails | Download the archive and its matching `.sha256` file from the same [release](https://github.com/mdaninas/infrastructure-dashboard-setter/releases) and verify again before extracting. |
 | The installer reports a missing `images.tar` | Choose the asset named `llm-dashboard-linux-amd64.tar.gz`. GitHub's *Source code* archives only contain source files. |
 | The private URL does not open | Keep the SSH tunnel running on your computer and open `http://localhost:18080`. If you change the local port, use that port in the browser too. |
 | HTTPS is unavailable | Check that the domain points to the VM's external IP and that TCP ports 80 and 443 are reachable. Check the Caddy logs below. |
@@ -444,8 +444,8 @@ Use Python 3. The API tests start temporary dashboard and mock model processes. 
 
 Each push to `main` runs the [package workflow](.github/workflows/package.yml). GitHub Actions builds the Linux amd64 image, bundles it with Caddy, installs the archive on a clean runner, and checks `/api/health`. After the tests pass, it publishes two formats.
 
-- [GitHub Releases](https://github.com/mdaninas/llm-opensource-infra-setter/releases) provides the installer, VM archive, and SHA-256 checksum.
-- [GitHub Packages](https://github.com/mdaninas/llm-opensource-infra-setter/pkgs/container/llm-opensource-infra-setter) provides the dashboard image at `ghcr.io/mdaninas/llm-opensource-infra-setter:latest`. Use the `sha-<full-commit-sha>` tag to pin a build. Access depends on [registry visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+- [GitHub Releases](https://github.com/mdaninas/infrastructure-dashboard-setter/releases) provides the installer, VM archive, and SHA-256 checksum.
+- [GitHub Packages](https://github.com/mdaninas/infrastructure-dashboard-setter/pkgs/container/infrastructure-dashboard-setter) provides the dashboard image at `ghcr.io/mdaninas/infrastructure-dashboard-setter:latest`. Use the `sha-<full-commit-sha>` tag to pin a build. Access depends on [registry visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
 ## Optional infrastructure tools
 
