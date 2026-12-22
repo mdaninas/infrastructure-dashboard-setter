@@ -1,5 +1,5 @@
 const art = {
-  brand: '<path d="m2.5 15 6-9 4 6-5 7M11 17l6-10 4.5 7-3 4.5" stroke-width="2.7"/>',
+  brand: '<g transform="translate(-4.2 -3.3)"><path d="m7.5 10.5 6 6-6 6M16 23.5h8.5" stroke-width="3.2"/><path d="M21 5.5c.6 3.6 1.9 4.9 5.5 5.5-3.6.6-4.9 1.9-5.5 5.5-.6-3.6-1.9-4.9-5.5-5.5 3.6-.6 4.9-1.9 5.5-5.5Z" fill="currentColor" stroke="none"/></g>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   external: '<path d="M13 4h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3h.01"/>',

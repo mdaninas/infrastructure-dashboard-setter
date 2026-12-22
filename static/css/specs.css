@@ -1,3 +1,40 @@
+.spec-check {
+  display: grid;
+  gap: 14px;
+}
+.spec-check > summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0;
+  padding: 16px 22px;
+  border-radius: 20px;
+  background: var(--surface);
+  color: var(--ink);
+  list-style: none;
+}
+.spec-check > summary::-webkit-details-marker { display: none; }
+.spec-check > summary::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+}
+.spec-check[open] > summary::after { rotate: 225deg; }
+.spec-check > summary svg { flex: none; }
+.spec-check > summary small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.spec-check > :not(summary) { margin-top: 14px; }
+.vm-sizing { margin-top: 10px; }
+.vm-sizing .facts { margin-bottom: 8px; }
 .spec-model {
   display: grid;
   gap: 14px;

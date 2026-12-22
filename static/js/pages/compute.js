@@ -1,4 +1,4 @@
-import { api, el, group, button, field, opt, dialog, idPath, notify, httpLink, chips, statusPill } from '../ui.js';
+import { api, el, icon, num, group, button, field, opt, dialog, idPath, notify, httpLink, chips, statusPill } from '../ui.js';
 import { clearCatalog } from '../models.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -32,6 +32,20 @@ export function recommend(data, mode = 'auto', region = '') {
 
 export function needsCpuAlternative(machine, check) {
   return !!machine?.gpu && !check?.quota_error && check?.quota?.remaining === 0;
+}
+
+const gpus = [['NVIDIA T4', 16], ['NVIDIA L4', 24], ['NVIDIA A100', 40]];
+
+// Compare what the planner says the model needs with the memory of the chosen machine.
+export function memoryFit(plan, machine) {
+  const [need, have] = machine.gpu ? [plan.vram, machine.vram] : [plan.ram, machine.ram];
+  return { need, have, unit: machine.gpu ? 'VRAM' : 'RAM', spare: have - need, fits: have >= need };
+}
+
+// The planner only offers machines that can run the model, so a missing GPU is too small or unsupported.
+export function gpuFits(plan) {
+  return gpus.map(([gpu, vram]) => ({ gpu, vram,
+    state: plan.options.some(c => c.gpu === gpu) ? 'Cukup' : vram <= plan.vram ? 'Kurang' : 'Tidak didukung' }));
 }
 
 export function modelRuntime(plan) {
@@ -197,6 +211,7 @@ export function computeModels(ctx) {
     const region = el('select'), zone = el('select'), machine = el('select');
     const disk = el('input', { type: 'number', max: 200, required: true });
     const plan = el('div', { class: 'vm-estimate', 'aria-live': 'polite' });
+    const sizing = el('details', { class: 'vm-sizing' }); // Kept between redraws so it stays open.
     const alternative = el('section', { class: 'vm-cpu', hidden: true, 'aria-live': 'polite' });
     const hub = el('div', { class: 'vm-hub', hidden: true, 'aria-live': 'polite' });
     const consent = el('input', { type: 'checkbox', required: true });
@@ -426,6 +441,19 @@ export function computeModels(ctx) {
       result.append(actions);
       return result;
     }
+    function renderSizing(fit) {
+      const row = (name, value) => [el('dt', {}, name), el('dd', {}, value)];
+      sizing.replaceChildren(el('summary', {}, 'Rincian hitungan'),
+        el('dl', { class: 'facts' },
+          row('Bobot model', num(data.weights, 2) + ' GiB'),
+          row('Cache dan runtime', num(Math.max(0, fit.need - data.weights), 2) + ' GiB'),
+          row('Kebutuhan ' + fit.unit, num(fit.need) + ' GiB'),
+          row(fit.unit + ' mesin', num(fit.have) + ' GiB'),
+          gpuFits(data).map(g => row(g.gpu + ' · ' + g.vram + ' GiB',
+            el('span', { class: g.state === 'Cukup' ? 'success-text' : g.state === 'Kurang' ? 'inline-error' : 'muted' }, g.state)))),
+        el('small', {}, 'Untuk konteks lebih panjang atau beberapa sesi, pakai Cek spek minimum di halaman LLM VM.'));
+      return sizing;
+    }
     function display() {
       if (!data || !current) return;
       const size = disk.valueAsNumber;
@@ -436,11 +464,14 @@ export function computeModels(ctx) {
       submit.disabled = !project || consent.disabled || !consent.checked || !valid;
       const gpu = current.gpu ? current.gpu + ' · ' + current.vram + ' GiB VRAM' : 'CPU';
       const runtime = modelRuntime(data);
+      const fit = memoryFit(data, current);
       plan.replaceChildren(
         ...(original ? [group(el('small', {}, 'Model awal · ' + original.repo),
           button('Kembali ke pilihan GPU', null, restoreGpu, 'small'))] : []),
         el('div', { class: 'section-head' }, el('strong', {}, (current === recommend(data, mode.value, region.value) ? 'Rekomendasi' : 'Pilihan Anda') + ' · ' + gpu),
           el('span', { class: 'pill' }, runtime)),
+        el('div', { class: 'spec-fit' + (fit.fits ? '' : ' short') }, icon(fit.fits ? 'check' : 'alert', 15),
+          fit.unit + (fit.fits ? ' cukup · sisa ' : ' kurang ') + num(Math.abs(fit.spare)) + ' GiB'),
         el('p', {}, current.machine + ' · ' + current.cpu + ' vCPU · ' + current.ram + ' GiB RAM · ' + (valid ? size : current.disk) + ' GB disk'),
         el('p', {}, zone.value, ' · ', httpLink('https://huggingface.co/' + data.repo, data.repo)),
         el('p', {}, [tasks[data.task || 'chat'], data.architecture || data.pipeline].filter(Boolean).join(' · ')),
@@ -449,6 +480,7 @@ export function computeModels(ctx) {
           (data.task === 'speech' ? ' · Dikte melalui mikrofon' : data.task === 'vision' ? ' · 4.096 token' :
             runtime === 'Transformers' ? ' · Satu masukan per permintaan' : ' · 2.048 token')),
         ...(data.format === 'GGUF' ? [el('p', {}, data.file), el('small', {}, ggufChatInfo(data))] : []),
+        renderSizing(fit),
         renderCheck(cost, pricing),
         ...(valid ? [] : [el('p', { class: 'inline-error' }, 'Pilih disk ' + current.disk + '–200 GB.')]));
     }

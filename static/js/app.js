@@ -13,7 +13,6 @@ import {
 } from './ui.js';
 import { chatPage, clearChatDrafts, discardChatDraft } from './pages/chat.js';
 import { llmPage, providerPage, serverPage } from './pages/admin.js';
-import { specsPage } from './pages/specs.js';
 import { instancesPage } from './pages/instances.js';
 import { nativePage } from './pages/native.js';
 import { orb } from './orb.js';
@@ -25,7 +24,6 @@ const nav = [
   ['llm', 'LLM VM', 'chat', 'LLM VM'],
   ['chat', 'Chat', 'chat'],
   ['providers', 'Provider', 'provider', 'Provider'],
-  ['specs', 'Cek spek minimum', 'gpu', 'Spek'],
   ['server', 'Server', 'server', 'Server'],
   ['settings', 'Pengaturan', 'settings']
 ];
@@ -35,6 +33,7 @@ let auth = {},
   historyVersion = 0,
   vmTimer,
   vmLabel,
+  serverLink,
   themeControl;
 let historyHost,
   historyRows = [],
@@ -73,6 +72,8 @@ const current = () => {
   if (page === 'instances' && id && ['chat','transcribe'].includes(child)) {
     return { page: 'chat', speech: child === 'transcribe', vm: decodeURIComponent(id), id: conversation ? decodeURIComponent(conversation) : '' };
   }
+  // The estimator moved into LLM VM. Old #specs links open it there.
+  if (page === 'specs') return { page: 'llm', id: 'specs' };
   return {
     page: nav.some(([key]) => key === page) ? page : 'instances',
     id: id ? decodeURIComponent(id) : ''
@@ -186,6 +187,8 @@ async function fetchProviders() {
 }
 function renderVm(vm) {
   if (!banner || !vmLabel) return;
+  // Power controls do nothing in Cloud Shell. The status in the header still opens the page.
+  serverLink.hidden = !!vm.cloud_shell;
   const state = vm.cloud_shell ? 'Cloud Shell' : vm.on_gce
     ? vm.fake
       ? 'Simulasi VM'
@@ -314,7 +317,6 @@ async function renderPage() {
         llm: llmPage,
         chat: chatPage,
         providers: providerPage,
-        specs: specsPage,
         server: serverPage
       }[page](view, ctx);
   } catch (err) {
@@ -397,6 +399,9 @@ function shell() {
       )
     )
   );
+  // Stays hidden until /vm tells where the dashboard runs.
+  serverLink = mainNav.querySelector('[data-page=server]');
+  serverLink.hidden = true;
   vmLabel = el('span', {}, 'Server');
   themeControl = button(
     'Ganti tema',

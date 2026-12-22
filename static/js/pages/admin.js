@@ -24,13 +24,18 @@ import {
 import { clearCatalog } from '../models.js';
 import { cloudModels, useCloudModel } from './cloud.js';
 import { computeModels } from './compute.js';
+import { specsPanel } from './specs.js';
+
+// The built-in Hugging Face entry stays out of the way until HF_TOKEN or a saved token makes it usable.
+const visibleProviders = async (ctx) =>
+  (await ctx.fetchProviders()).filter((p) => p.id !== 'huggingface' || p.has_key || p.enabled);
 
 export async function providerPage(view, ctx) {
-  let rows = await ctx.fetchProviders();
+  let rows = await visibleProviders(ctx);
   const cards = el('div', { class: 'provider-grid' });
   async function refresh() {
     clearCatalog();
-    rows = await ctx.fetchProviders();
+    rows = await visibleProviders(ctx);
     paint();
   }
   function tokenLink() {
@@ -38,36 +43,6 @@ export async function providerPage(view, ctx) {
       class: 'token-link', href: 'https://huggingface.co/settings/tokens',
       target: '_blank', rel: 'noopener noreferrer'
     }, 'Buat token Hugging Face', icon('external', 13));
-  }
-  function connectHuggingFace(p) {
-    const token = el('input', {
-      type: 'password', required: true, autocomplete: 'new-password', placeholder: 'hf_…'
-    });
-    const save = el('button', { type: 'submit', class: 'btn primary' }, 'Simpan dan aktifkan');
-    const form = el('form', { class: 'stack' },
-      field('Token Hugging Face', token, 'Gunakan token dengan izin “Make calls to Inference Providers”.'),
-      tokenLink(), save);
-    const modal = dialog('Hubungkan Hugging Face', form);
-    token.focus();
-    form.onsubmit = (event) => {
-      event.preventDefault();
-      if (save.disabled) return;
-      guarded(async () => {
-        if (!token.value.trim()) throw new Error('Masukkan token Hugging Face.');
-        save.disabled = true;
-        try {
-          await api('/providers/' + idPath(p.id), {
-            method: 'PUT', body: { api_key: token.value.trim(), enabled: true }
-          });
-          token.value = '';
-          modal.close();
-          await refresh();
-          notify('Hugging Face aktif. Pilih model di Chat.');
-        } finally {
-          save.disabled = false;
-        }
-      });
-    };
   }
   function editor(p) {
     const name = el('input', {
@@ -196,8 +171,6 @@ export async function providerPage(view, ctx) {
           if (p.enabled && p.models.length)
             controls.append(button('Pakai di Chat', 'chat', () => useCloudModel(p.id, p.models[0]), 'small primary'));
           controls.append(el('a', { class: 'btn small', href: '#llm' }, icon('server', 15), 'Kelola deployment'));
-        } else if (p.id === 'huggingface' && !p.has_key) {
-          controls.append(button('Hubungkan', 'provider', () => connectHuggingFace(p), 'small primary'));
         } else if (!p.enabled) {
           const enable = button('Aktifkan', 'plus', () => guarded(async () => {
             enable.disabled = true;
@@ -494,8 +467,8 @@ export async function metricsPage(view, ctx) {
 
 export function llmPage(view, ctx) {
   view.replaceChildren(
-    heading('LLM VM', 'Buat VM yang langsung menjalankan model, lalu buka chat dari sini.',
-      el('a', { href: '#specs', class: 'btn' }, icon('gpu'), 'Cek spek minimum')),
+    heading('LLM VM', 'Buat VM yang langsung menjalankan model, lalu buka chat dari sini.'),
+    specsPanel(ctx, ctx.id === 'specs'),
     computeModels(ctx),
     cloudModels(ctx)
   );

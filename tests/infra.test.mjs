@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
 import { allowsChatImages, chatContent } from '../static/js/pages/chat.js';
-import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime } from '../static/js/pages/compute.js';
+import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
@@ -42,6 +42,15 @@ test('recommend a compatible GPU for larger models with regional and CPU overrid
   const price = vmCost(t4, 60);
   assert.equal(price.hourly, t4.rate + 0.005 + price.diskMonth / 730);
   assert.ok(vmCost(t4, 80).hourly > price.hourly);
+});
+test('memory fit compares the planned need with the chosen machine and every GPU', () => {
+  const l4 = { gpu: 'NVIDIA L4', vram: 24, ram: 32 }, cpu = { gpu: '', vram: 0, ram: 32 };
+  const plan = { vram: 18, ram: 20, options: [l4, { gpu: 'NVIDIA A100', vram: 40, ram: 85 }] };
+  assert.deepEqual(memoryFit(plan, l4), { need: 18, have: 24, unit: 'VRAM', spare: 6, fits: true });
+  assert.deepEqual(memoryFit(plan, cpu), { need: 20, have: 32, unit: 'RAM', spare: 12, fits: true });
+  assert.equal(memoryFit({ ...plan, vram: 30 }, l4).fits, false);
+  assert.deepEqual(gpuFits(plan).map(g => g.state), ['Kurang', 'Cukup', 'Cukup']);
+  assert.equal(gpuFits({ ...plan, vram: 8 })[0].state, 'Tidak didukung'); // Safetensors need 24 GiB.
 });
 test('automatic CPU alternatives require verified zero remaining quota on a GPU', () => {
   const gpu = { gpu: 'NVIDIA L4' };

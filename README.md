@@ -39,7 +39,7 @@ Run the dashboard **inside your current [Cloud Shell](https://console.cloud.goog
 2. On the first run, choose a unique dashboard password of at least 12 characters. Type it twice. The terminal hides your input.
 3. If Cloud Shell asks you to authorize `gcloud`, click **Authorize**. The launcher prints the Google account and project that the dashboard uses.
 4. Keep the process running. In the Cloud Shell toolbar, select **Web Preview → Preview on port 8080**. Sign in with the password you chose and click **Masuk**.
-5. [Review your VMs](#plan-infrastructure) or use **Cek spek minimum** to size a model. To send a prompt, [connect a provider](#try-hugging-face) or [deploy a model to Cloud Run](#deploy-to-cloud-run). Cloud Run uses your Cloud Shell account automatically, so you don't need to set up Google sign-in.
+5. [Review your VMs](#plan-infrastructure) or open **LLM VM → Cek spek minimum** to size a model. To send a prompt, [connect a provider](#try-hugging-face) or [deploy a model to Cloud Run](#deploy-to-cloud-run). Cloud Run uses your Cloud Shell account automatically, so you don't need to set up Google sign-in.
 
 **Update from GitHub.** Each push to `main` starts the [release workflow](https://github.com/mdaninas/infrastructure-dashboard-setter/actions/workflows/package.yml). Once it succeeds, press `Ctrl+C` in the dashboard terminal and run this command. It verifies the latest published package, replaces the cached server with its embedded web interface, and starts it using your existing password and database.
 
@@ -82,14 +82,16 @@ Status labels in the VM and deployment lists are green for running or ready, amb
 
 ### Estimate model requirements
 
-1. Open **Cek spek minimum** (Check minimum specs) from the navigation or **LLM VM**. The included [Gemma 4 example](https://huggingface.co/google/gemma-4-26B-A4B-it) works offline.
+1. Open **LLM VM** and expand **Cek spek minimum** (Check minimum specs). The included [Gemma 4 example](https://huggingface.co/google/gemma-4-26B-A4B-it) works offline.
 2. Paste a public Hugging Face model URL or `owner/model` and select **Baca model**. Your browser requests public model metadata and `config.json` directly from Hugging Face without sending dashboard credentials or downloading weights. For private models or unsupported formats, choose **Input manual**.
-3. Verify the **total** parameter count in billions. For a mixture of experts, include inactive experts. Adjust weight precision, context per session (prompt plus response), parallel sessions, available VRAM in GiB, and runtime reserve.
+3. Verify the **total** parameter count in billions. For a mixture of experts, include inactive experts. Adjust weight precision, context per session (prompt plus response), parallel sessions, and runtime reserve. Pick a GPU, or enter the available VRAM in GiB. The result reads **Cukup** (enough) or **Kurang** (not enough).
 4. Compare the estimated VRAM, CPU-only RAM, VM disk, and single-GPU machine suggestion. Select another precision to see whether the model fits. A calculation never provisions infrastructure.
 
 The estimate uses 4, 2, 1.1, or 0.6 bytes per parameter for FP32, FP16/BF16, 8-bit, or 4-bit weights. Quantization overhead varies. The [KV cache](https://huggingface.co/docs/transformers/en/kv_cache) uses 16-bit keys and values and accounts for local and full attention when the configuration describes both. Override the per-token cache size when the engine or architecture differs. The manual 128 KiB default is illustrative.
 
 Allow for runtime overhead (default 15%, at least 1 GiB), 2 GiB extra for the OS on CPU hosts, and 20 GiB of disk beyond one copy of the weights. These are planning assumptions for text inference. Validate the checkpoint format, actual free memory, throughput, and [GPU availability](https://docs.cloud.google.com/compute/docs/regions-zones/gpu-regions-zones) before spending money. The estimator does not change the available Cloud Run presets.
+
+The VM form in **LLM VM** also shows how much memory is left on the selected machine. Open **Rincian hitungan** for the breakdown and a comparison of T4, L4 and A100. It uses the deployment planner's own estimate for the fixed context of that deployment, so the numbers can differ from the estimator.
 
 ## Create a VM without a model
 
@@ -308,12 +310,12 @@ The containers restart automatically and reuse the saved data. [Disk charges con
 ## Try Hugging Face
 
 1. Create a [Hugging Face token](https://huggingface.co/settings/tokens) with **Make calls to Inference Providers** enabled.
-2. Open **Provider**, find **Hugging Face**, and click **Hubungkan** (Connect).
-3. Paste the token and click **Simpan dan aktifkan** (Save and enable).
-4. Open **Provider → Hugging Face → Buka Chat** and use **Cari model** (Search models) to pick a model. You can also enter a model ID such as `openai/gpt-oss-20b:groq` if your provider supports it.
+2. Open **Provider** and click **Tambah provider** (Add provider).
+3. Enter a name, the base URL `https://router.huggingface.co/v1`, and the token as the API key. Click **Simpan provider** (Save provider).
+4. Click **Buka Chat** on the new card and use **Cari model** (Search models) to pick a model. You can also enter a model ID such as `openai/gpt-oss-20b:groq` if your provider supports it.
 5. Send a short prompt. For example, try “Explain how a solar eclipse works in two sentences.”
 
-You can also set `HF_TOKEN` or `OPENAI_API_KEY` in `.env` and rerun the installer. For a custom OpenAI-compatible provider, enter its base URL ending in `/v1` and a model ID it serves.
+You can also set `HF_TOKEN` or `OPENAI_API_KEY` in `.env` and rerun the installer. The built-in Hugging Face card appears only when it has a token. For a custom OpenAI-compatible provider, enter its base URL ending in `/v1` and a model ID it serves.
 
 ## Deploy to Cloud Run
 
@@ -372,10 +374,9 @@ The dashboard saves deployment status in SQLite and resumes monitoring after a r
 | --- | --- |
 | **Daftar VM** | See how many VMs are active and search every VM in the project by name, machine type, zone or status. |
 | **Native VM** | Create and manage [plain VMs](#create-a-vm-without-a-model) and copy their SSH commands. |
-| **LLM VM** | Deploy and manage models on [Compute Engine](#deploy-a-model-to-compute-engine) and [Cloud Run](#deploy-to-cloud-run), and open their chats. |
+| **LLM VM** | Deploy and manage models on [Compute Engine](#deploy-a-model-to-compute-engine) and [Cloud Run](#deploy-to-cloud-run), [estimate model requirements](#estimate-model-requirements), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
-| **Cek spek minimum** | Estimate memory and disk requirements before deployment. |
-| **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. |
+| **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where the **Cloud Shell** status in the header still opens it. |
 | **Pengaturan** | Choose the system, light or dark theme, and sign out. |
 
 Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**.

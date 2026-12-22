@@ -1,17 +1,19 @@
-import { button, el, field, group, heading, httpLink, icon, num, opt } from '../ui.js';
+import { button, el, field, group, httpLink, icon, num, opt } from '../ui.js';
 import { estimate, example, loadModel, precisions } from '../infra.js';
 
 const gib = n => num(n, 2) + ' GiB';
+// Machine, GPU, advertised GB, usable GiB, vCPU, RAM.
 const machines = [
-  ['g2-standard-8', 'L4', 24, 8, 32],
-  ['a2-highgpu-1g', 'A100', 40, 12, 85],
-  ['a2-ultragpu-1g', 'A100', 80, 12, 170]
+  ['n1-standard-8', 'T4', 16, 15, 8, 30],
+  ['g2-standard-8', 'L4', 24, 22.5, 8, 32],
+  ['a2-highgpu-1g', 'A100', 40, 40, 12, 85],
+  ['a2-ultragpu-1g', 'A100', 80, 80, 12, 170]
 ];
 const number = (min, max, value, step = 1) =>
   el('input', { type: 'number', required: true, min, max, value, step });
 const grid = (...nodes) => el('div', { class: 'form-grid' }, ...nodes);
 
-export function specsPage(view, ctx) {
+export function specsPanel(ctx, open = false) {
   const input = el('input', { placeholder: 'pemilik/model atau https://huggingface.co/…',
     'aria-label': 'URL atau ID model Hugging Face', required: true, maxlength: 230,
     autocapitalize: 'none', spellcheck: 'false', autocomplete: 'off' });
@@ -22,7 +24,9 @@ export function specsPage(view, ctx) {
   const bits = el('select', {}, precisions.map(p => opt(p.bits, p.label)));
   const tokens = number(1, 10000000, 8192);
   const parallel = number(1, 1024, 1);
-  const capacity = number(0.1, 100000, 24, 'any');
+  const gpu = el('select', {}, machines.map(([, name, gb, usable]) =>
+    opt(usable, 'NVIDIA ' + name + ' · ' + gb + ' GB', name === 'L4')), opt('', 'VRAM lain'));
+  const capacity = number(0.1, 100000, gpu.value, 'any');
   const reserve = number(0, 100, 15, 'any');
   const kvKiB = number(0.001, 1000000, 128, 'any');
   const auto = el('input', { type: 'checkbox' });
@@ -31,9 +35,10 @@ export function specsPage(view, ctx) {
   const output = el('section', { class: 'panel spec-result', 'aria-live': 'polite' });
   const settings = el('div', { class: 'panel' },
     el('h2', {}, 'Beban inferensi'),
+    grid(field('GPU', gpu), field('VRAM tersedia (GiB)', capacity)),
     grid(field('Parameter total (miliar)', params), field('Presisi bobot', bits)),
     grid(field('Konteks per sesi', tokens, tokenHint), field('Sesi paralel', parallel)),
-    grid(field('VRAM tersedia (GiB)', capacity), field('Cadangan runtime (%)', reserve)),
+    field('Cadangan runtime (%)', reserve),
     el('label', { class: 'check' }, auto, 'Hitung cache KV dari konfigurasi model'),
     cacheNote, field('Cache KV per token (KiB)', kvKiB));
   const workspace = el('div', { class: 'spec-grid' }, settings, output);
@@ -43,8 +48,10 @@ export function specsPage(view, ctx) {
     select({}, 'Input manual');
     params.focus();
   }, 'small');
-  view.replaceChildren(
-    heading('Cek spek minimum', 'Perkirakan kebutuhan inferensi teks sebelum membuat VM atau layanan baru.'),
+  const root = el('details', { class: 'spec-check', open },
+    el('summary', {}, icon('gpu', 20),
+      el('span', {}, el('strong', {}, 'Cek spek minimum'),
+        el('small', {}, 'Hitung apakah GPU cukup untuk model Anda sebelum membuat VM.'))),
     el('section', { class: 'spec-model', 'aria-label': 'Model Hugging Face' },
       lookup, error, el('div', { class: 'section-head' }, source, group(demo, manual))),
     workspace,
@@ -106,6 +113,8 @@ export function specsPage(view, ctx) {
     }
   };
   ctx.signal.addEventListener('abort', () => request?.abort(), { once: true });
+  gpu.oninput = () => { if (gpu.value) capacity.value = gpu.value; else capacity.focus(); };
+  capacity.oninput = () => { gpu.value = machines.some(m => m[3] === capacity.valueAsNumber) ? capacity.valueAsNumber : ''; };
   settings.oninput = render;
   function render() {
     kvKiB.parentElement.hidden = auto.checked;
@@ -132,7 +141,7 @@ export function specsPage(view, ctx) {
     const { required, weights, kv, runtime, fits } = result;
     const delta = Math.abs(required - options.capacity);
     const parts = [['Bobot', weights], ['Cache KV', kv], ['Runtime', runtime]];
-    const match = machines.find(([, , gb]) => gb * 1e9 / 1024 ** 3 >= required);
+    const match = machines.find(m => m[3] >= required);
     output.replaceChildren(
       el('div', { class: 'section-head' }, el('h2', {}, 'Estimasi VRAM'),
         el('span', { class: 'spec-fit' + (fits ? '' : ' short') },
@@ -148,7 +157,7 @@ export function specsPage(view, ctx) {
       el('div', { class: 'spec-machine' },
         el('small', {}, 'Contoh VM dengan VRAM memadai'),
         match ? el('h3', {}, match[0], ' · ', match[1], ' ', match[2], ' GB') : el('h3', {}, 'Di atas profil 80 GB'),
-        el('small', {}, match ? match[3] + ' vCPU · RAM ' + match[4] + ' GB · 1 GPU'
+        el('small', {}, match ? match[4] + ' vCPU · RAM ' + match[5] + ' GB · 1 GPU'
           : 'Coba kurangi konteks, sesi, atau presisi.')),
       el('h3', {}, 'Bandingkan presisi'),
       el('div', { class: 'spec-compare' }, precisions.map(p => {
@@ -160,4 +169,5 @@ export function specsPage(view, ctx) {
       })));
   }
   select(example, 'Contoh tersimpan');
+  return root;
 }
