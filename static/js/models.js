@@ -4,8 +4,8 @@ const catalog = new Map();
 export function clearCatalog() {
   catalog.clear();
 }
-export function modelPicker(providers, selected = {}, signal) {
-  const active = providers.filter((p) => p.enabled);
+export function modelPicker(providers, selected = {}, signal, statusChanged = () => {}) {
+  const active = providers.filter((p) => p.ready);
   const provider = el(
     'select',
     { 'aria-label': 'Provider' },
@@ -25,8 +25,13 @@ export function modelPicker(providers, selected = {}, signal) {
   const modelField = el('div', { class: 'model-entry' }, field('Model', input), browse);
   const view = el('div', { class: 'model-picker' }, field('Provider', provider), modelField);
   let models = [], loading = false, error = '', revision = 0, redraw;
-  let edited = false;
+  let edited = false, offline = false;
   input.addEventListener('input', () => { edited = true; });
+  const setOffline = (value) => {
+    if (offline === value) return;
+    offline = value;
+    statusChanged();
+  };
 
   function openCatalog() {
     if (input.disabled) return;
@@ -93,7 +98,7 @@ export function modelPicker(providers, selected = {}, signal) {
     search.focus();
   }
 
-  const fill = async (initial = '') => {
+  const fill = async (initial = '', recheck = false) => {
     const current = ++revision;
     const id = provider.value;
     const p = active.find((item) => item.id === id);
@@ -101,6 +106,7 @@ export function modelPicker(providers, selected = {}, signal) {
     loading = !!p && !p.managed;
     error = '';
     edited = false;
+    if (!recheck) setOffline(false);
     input.disabled = !p;
     input.readOnly = !!p?.managed;
     browse.hidden = !!p?.managed;
@@ -118,6 +124,7 @@ export function modelPicker(providers, selected = {}, signal) {
       models = result.models || models;
       error = result.error || '';
       if (!input.value && !edited) input.value = models[0] || '';
+      setOffline(!!result.offline);
     } catch (err) {
       if (catalog.get(id) === pending) catalog.delete(id);
       if (signal?.aborted || revision !== current) return;
@@ -132,6 +139,8 @@ export function modelPicker(providers, selected = {}, signal) {
     view,
     provider,
     input,
+    offline: () => offline,
+    recheck: () => fill(input.value, true),
     value() {
       if (!provider.value) throw new Error('Aktifkan provider di halaman Provider.');
       if (!input.value.trim()) {

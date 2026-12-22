@@ -111,7 +111,7 @@ fn last(value: &Value) -> &str {
         .unwrap_or_default()
 }
 
-fn describe(vm: &Value, machine: &Value) -> Value {
+fn describe(project: &str, vm: &Value, machine: &Value) -> Value {
     let network = &vm["networkInterfaces"][0];
     json!({
         "name": vm["name"], "zone": last(&vm["zone"]), "status": vm["status"],
@@ -119,6 +119,9 @@ fn describe(vm: &Value, machine: &Value) -> Value {
         "cpus": machine["guestCpus"], "memory_mb": machine["memoryMb"],
         "created": vm["creationTimestamp"], "started": vm["lastStartTimestamp"],
         "internal_ip": network["networkIP"], "external_ip": network["accessConfigs"][0]["natIP"],
+        // True for VMs created here with the Ops Agent option.
+        "agent": vm["serviceAccounts"].as_array().into_iter().flatten()
+            .any(|a| a["email"] == crate::compute::monitoring::account(project)),
         "disk_gb": vm["disks"].as_array().map(|disks| disks.iter()
             .filter_map(|d| d["diskSizeGb"].as_str()?.parse::<u64>().ok()).sum::<u64>()),
         "gpus": vm["guestAccelerators"].as_array().into_iter().flatten()
@@ -170,7 +173,7 @@ impl Google<'_> {
         );
         let vm = google_json(
             self.http.get(format!(
-                "{zone}/instances/{}?fields=id,name,zone,status,machineType,creationTimestamp,lastStartTimestamp,networkInterfaces(networkIP,accessConfigs/natIP),disks/diskSizeGb,guestAccelerators",
+                "{zone}/instances/{}?fields=id,name,zone,status,machineType,creationTimestamp,lastStartTimestamp,networkInterfaces(networkIP,accessConfigs/natIP),disks/diskSizeGb,guestAccelerators,serviceAccounts/email",
                 input.name
             )),
             self.token,
@@ -191,7 +194,7 @@ impl Google<'_> {
         )
         .await
         .unwrap_or(Value::Null);
-        Ok((id, describe(&vm, &machine)))
+        Ok((id, describe(&input.project, &vm, &machine)))
     }
 
     /// The numeric ID keeps out history of a deleted VM that had the same name.
@@ -382,6 +385,7 @@ mod tests {
             .route("/projects/demo-project/zones/asia-southeast2-a/instances/web", get(|| async {
                 Json(json!({"id":"42","name":"web","zone":"zones/asia-southeast2-a","status":"RUNNING",
                     "machineType":"machineTypes/e2-medium","disks":[{"diskSizeGb":"10"},{"diskSizeGb":"20"}],
+                    "serviceAccounts":[{"email":"llmd-monitoring@demo-project.iam.gserviceaccount.com"}],
                     "networkInterfaces":[{"networkIP":"10.0.0.2","accessConfigs":[{}]}],
                     "guestAccelerators":[{"acceleratorCount":1,"acceleratorType":"x/nvidia-tesla-t4"}]}))
             }))
@@ -418,7 +422,7 @@ mod tests {
             (&vm["cpus"], &vm["disk_gb"], &vm["gpus"][0]),
             (&json!(2), &json!(30), &json!("1× nvidia-tesla-t4"))
         );
-        assert!(vm["external_ip"].is_null());
+        assert!(vm["external_ip"].is_null() && vm["agent"] == true);
         let series = google
             .series("demo-project", &id, "a", "b", 60)
             .await

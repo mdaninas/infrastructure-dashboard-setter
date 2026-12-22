@@ -424,6 +424,10 @@
   flex: none;
   margin-top: 3px;
 }
+.option-note {
+  display: block;
+  margin-top: 3px;
+}
 .cloud-access {
   display: flex;
   flex-wrap: wrap;
@@ -448,6 +452,3 @@
 }
 .cloud-project-status summary { cursor: pointer; }
 .cloud-project-status details[open] p { margin-block: 6px; }
-.chat-connect.actions {
-  justify-content: center;
-}

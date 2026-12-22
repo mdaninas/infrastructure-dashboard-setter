@@ -47,4 +47,4 @@ To choose specific accounts, set `CLOUD_RUN_SERVICE_ACCOUNT` for the model and `
 3. Once **Cloud Run API aktif** appears, choose a region, service name, and model. Review the resources and cost confirmation, then click **Buat layanan Cloud Run** (Create Cloud Run service). If the new API setting takes time to reach Cloud Run, the dashboard retries for up to two minutes.
 4. Wait for **Siap** (Ready), then select **Pakai di Chat** (Use in Chat). The first reply can take a few minutes because a new instance downloads the model weights.
 
-The dashboard saves deployment status in SQLite and resumes monitoring after a restart. **Disconnecting Google leaves deployed services running.** To remove a service, click **Hapus** (Delete), enter its exact name, and confirm with **Hapus deployment** (Delete deployment).
+The dashboard saves deployment status in SQLite and resumes monitoring after a restart. **Disconnecting Google leaves deployed services running.** It also revokes the dashboard's OAuth access at Google. To remove a service, click **Hapus** (Delete), enter its exact name, and confirm with **Hapus deployment** (Delete deployment).

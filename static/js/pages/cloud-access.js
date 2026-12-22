@@ -101,7 +101,9 @@ export function cloudAccess(auth, signal, refresh) {
           location.assign(url.href);
         } else {
           modal.close();
-          notify('Koneksi akun Google telah dilepas.');
+          if (response.revoked === false)
+            notify('Koneksi dilepas dari dashboard, tetapi izinnya belum dicabut di Google. Cabut di myaccount.google.com/connections.', true);
+          else notify('Koneksi akun Google telah dilepas.');
           await refresh();
         }
       } catch (err) {

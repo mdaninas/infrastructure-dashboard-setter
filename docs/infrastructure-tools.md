@@ -53,7 +53,7 @@ Choose a [vLLM image](https://docs.vllm.ai/en/stable/deployment/docker/) compati
 <details>
 <summary>Start and stop the dashboard VM with Starter</summary>
 
-Starter is a separate Cloud Run web app that stays reachable when the dashboard VM is off. It uses a password stored in Secret Manager. The deployment script creates a publicly reachable sign-in page, so choose a strong, unique password.
+Starter is a separate Cloud Run web app that stays reachable when the dashboard VM is off. It uses a password stored in Secret Manager. The deployment script creates a publicly reachable sign-in page, so choose a strong, unique password. Ten wrong passwords from one address block it for 10 minutes.
 
 First, set up the dashboard with HTTPS and the instance-level `vmPowerOperator` role from `create-vm.sh`. On the operator machine, keep `GCP_PROJECT`, `GCP_ZONE`, and `GCP_INSTANCE` set to the target VM. Review the [Cloud Run source deployment requirements](https://docs.cloud.google.com/run/docs/deploying-source-code) and [Secret Manager setup](https://docs.cloud.google.com/run/docs/configuring/services/secrets).
 

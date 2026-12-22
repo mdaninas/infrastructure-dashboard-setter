@@ -49,6 +49,8 @@ pub struct Create {
     machine: String,
     disk: u32,
     image: String,
+    #[serde(default)]
+    monitoring: bool,
     confirm: bool,
 }
 
@@ -73,8 +75,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
     validate(input)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image)
-        VALUES(?,?,?,?,?,?,?,'','',?,'native',?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image,monitoring)
+        VALUES(?,?,?,?,?,?,?,'','',?,'native',?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -84,7 +86,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
             input.machine,
             input.disk,
             db::now(),
-            input.image
+            input.image,
+            input.monitoring
         ],
     )?;
     if count == 0 {
@@ -116,6 +119,7 @@ mod tests {
             machine: "e2-micro".into(),
             disk: 10,
             image: "debian-13".into(),
+            monitoring: false,
             confirm: true,
         }
     }
@@ -180,6 +184,23 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("startup-script")
             || a.contains("--accelerator")
             || a.contains("guest-attributes")));
+
+        let monitored = Create {
+            name: "monitored".into(),
+            monitoring: true,
+            ..input()
+        };
+        let row = queued(&db, &monitored);
+        let args = instance_args(&row, Some(std::path::Path::new("agent.sh"))).unwrap();
+        for expected in [
+            "--service-account=llmd-monitoring@sandbox-project.iam.gserviceaccount.com",
+            "--scopes=https://www.googleapis.com/auth/monitoring.write",
+            "--metadata=block-project-ssh-keys=TRUE",
+            "--metadata-from-file=startup-script=agent.sh",
+        ] {
+            assert!(args.iter().any(|a| a == expected), "{expected}");
+        }
+        assert!(!args.iter().any(|a| a.starts_with("--no-s")));
 
         let gpu = Create {
             name: "gpu-box".into(),

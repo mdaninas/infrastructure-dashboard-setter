@@ -84,9 +84,12 @@ export function monitorPage(view, ctx) {
         el('dl', { class: 'facts' }, facts.flatMap(([label, value]) => [el('dt', {}, label), el('dd', {}, String(value))]))),
       ...(missing.length ? [el('section', { class: 'panel' }, el('h2', {}, 'Data yang belum tersedia'),
         el('p', {}, 'Belum ada data ' + new Intl.ListFormat('id-ID').format(missing) + ' pada rentang ini.'),
-        el('p', { class: 'muted' }, 'Google hanya mencatat memori secara bawaan untuk mesin E2. Mesin lain, ruang disk, dan GPU ' +
-          'memerlukan Ops Agent di dalam VM. VM juga perlu service account dengan peran Monitoring Metric Writer, ' +
-          'dan VM buatan dashboard ini tidak memilikinya.'),
+        el('p', { class: 'muted' }, vm.agent
+          ? 'VM ini dibuat dengan opsi Ops Agent. Pemasangan berjalan setelah VM menyala dan datanya muncul beberapa menit kemudian. ' +
+            'Data GPU juga memerlukan driver NVIDIA.'
+          : 'Google hanya mencatat memori secara bawaan untuk mesin E2. Mesin lain, ruang disk, dan GPU memerlukan Ops Agent. ' +
+            'Untuk VM baru, centang Pasang Ops Agent di form pembuatan VM. VM yang sudah ada perlu service account dengan ' +
+            'peran Monitoring Metric Writer sebelum agent dipasang.'),
         el('p', {}, httpLink(AGENT, 'Cara memasang Ops Agent')))] : []));
   }
 
@@ -107,7 +110,7 @@ export function monitorPage(view, ctx) {
     const now = (key) => running ? newest(series[key], end, step) : null;
     const note = (key, detail, needsAgent) => !running ? 'VM tidak aktif' : now(key) != null ? detail
       : failed(key) ? 'Gagal dimuat'
-      : needsAgent ? 'Perlu Ops Agent' : 'Belum ada data';
+      : needsAgent ? (vm.agent ? 'Menunggu Ops Agent' : 'Perlu Ops Agent') : 'Belum ada data';
     const e2 = vm.machine.startsWith('e2-');
     gauges.replaceChildren(
       gauge('CPU', now('cpu'), note('cpu', vm.cpus ? vm.cpus + ' vCPU' : 'Terakhir')),

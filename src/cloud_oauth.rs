@@ -23,6 +23,7 @@ const FLOW_COOKIE: &str = "llmd_google_flow";
 const CONFIG: &str = "google_oauth_client";
 const GRANT: &str = "google_oauth_grant";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+const REVOKE_URL: &str = "https://oauth2.googleapis.com/revoke";
 const SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 const STORAGE_ERROR: &str =
     "Gagal membaca kredensial Google. Periksa database dan SECRET_KEY dashboard.";
@@ -85,7 +86,7 @@ fn key(secret: &str) -> aead::LessSafeKey {
     )
 }
 
-fn seal(secret: &str, purpose: &str, mut bytes: Vec<u8>) -> ApiResult<String> {
+pub(crate) fn seal(secret: &str, purpose: &str, mut bytes: Vec<u8>) -> ApiResult<String> {
     let nonce = rand::random::<[u8; 12]>();
     key(secret)
         .seal_in_place_append_tag(
@@ -99,7 +100,7 @@ fn seal(secret: &str, purpose: &str, mut bytes: Vec<u8>) -> ApiResult<String> {
     Ok(URL_SAFE_NO_PAD.encode(result))
 }
 
-fn unseal(secret: &str, purpose: &str, encoded: &str) -> ApiResult<Vec<u8>> {
+pub(crate) fn unseal(secret: &str, purpose: &str, encoded: &str) -> ApiResult<Vec<u8>> {
     let mut bytes = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| internal(STORAGE_ERROR))?;
@@ -493,6 +494,28 @@ pub async fn callback(
     response
 }
 
+/// True when Google no longer accepts the token.
+async fn revoke(client: &reqwest::Client, endpoint: &str, token: &str) -> bool {
+    let mut url = reqwest::Url::parse(endpoint).expect("Google revocation URL");
+    url.query_pairs_mut().append_pair("token", token);
+    let body = url.query().unwrap_or_default().to_owned();
+    let Ok(response) = client
+        .post(endpoint)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    response.status().is_success()
+        || response
+            .json::<Value>()
+            .await
+            .is_ok_and(|info| info["error"] == "invalid_token")
+}
+
 pub async fn disconnect(
     State(st): State<Shared>,
     Json(input): Json<Confirm>,
@@ -501,10 +524,16 @@ pub async fn disconnect(
         return Err(bad("Konfirmasikan pemutusan koneksi Google."));
     }
     let mut exchange = st.oauth.exchange.lock().await;
+    // An unreadable grant cannot be revoked here, but it can still be removed.
+    let saved = grant(&st).ok().flatten();
     st.db.exec("DELETE FROM settings WHERE key=?", [GRANT])?;
     exchange.access = None;
     exchange.flow = None;
-    Ok(Json(status(&st)).into_response())
+    let mut body = status(&st);
+    if let Some(g) = saved {
+        body["revoked"] = json!(g.invalid || revoke(&st.http, REVOKE_URL, &g.token).await);
+    }
+    Ok(Json(body).into_response())
 }
 
 pub async fn access_token(st: &Shared) -> Result<Option<String>, String> {
@@ -602,6 +631,30 @@ mod tests {
             Err(TokenError::InvalidGrant)
         ));
         server.abort();
+    }
+    #[tokio::test]
+    async fn revocation_posts_the_token_and_reports_failure() {
+        use axum::{Router, routing::post};
+        let app = Router::new().route(
+            "/revoke",
+            post(|uri: axum::http::Uri, body: String| async move {
+                assert!(uri.query().is_none());
+                match body.as_str() {
+                    "token=a%2Fb" => (StatusCode::OK, Json(json!({}))),
+                    "token=gone" => (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_token"}))),
+                    _ => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/revoke", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(revoke(&client, &url, "a/b").await);
+        assert!(revoke(&client, &url, "gone").await);
+        assert!(!revoke(&client, &url, "other").await);
+        server.abort();
+        assert!(!revoke(&client, &url, "a/b").await);
     }
     #[test]
     fn token_storage_requires_the_right_secret_and_purpose() {

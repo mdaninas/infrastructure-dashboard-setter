@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
-import { allowsChatImages, chatContent } from '../static/js/pages/chat.js';
+import { allowsChatImages, chatContent, chatLock } from '../static/js/pages/chat.js';
 import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
@@ -89,6 +89,17 @@ test('chat sends pasted images as inline OpenAI image parts with or without a pr
   assert.deepEqual(chatContent('Baca teksnya', [image]), [{ type: 'text', text: 'Baca teksnya' }, part]);
   assert.deepEqual(chatContent('', [image]), [part]);
   assert.equal(chatContent('Halo', []), 'Halo');
+});
+test('chat stays closed until a provider or VM can answer', () => {
+  const waiting = { enabled: true, ready: false }; // Enabled without the API key it needs.
+  const ready = { enabled: true, ready: true };
+  assert.equal(chatLock({ providers: [] }), 'none');
+  assert.equal(chatLock({ providers: [waiting, { enabled: false, ready: false }] }), 'none');
+  assert.equal(chatLock({ providers: [waiting, ready] }), null);
+  assert.equal(chatLock({ providers: [ready], offline: true }), 'offline');
+  for (const status of ['creating', 'downloading', 'checking', 'stopping', 'stopped', 'failed'])
+    assert.equal(chatLock({ vm: { status }, providers: [ready] }), 'vm');
+  assert.equal(chatLock({ vm: { status: 'ready' } }), null);
 });
 test('GGUF CPU deployment can use local machine, disk and IPv4 rates when GCP pricing fails', () => {
   const cpu = { machine: 'e2-standard-8', gpu: '', zones: ['asia-southeast1-a'], rate: 0.0827 * 4 };

@@ -71,7 +71,7 @@ export async function arenaPage(view, ctx) {
   }
   addPicker(chosen);
   const alternative = providers
-    .filter((p) => p.enabled)
+    .filter((p) => p.ready)
     .find((p) => p.id !== pickers[0].provider.value);
   const first = providers.find((p) => p.id === pickers[0].provider.value);
   addPicker(

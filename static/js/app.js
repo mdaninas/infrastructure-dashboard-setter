@@ -34,7 +34,6 @@ let auth = {},
   generation = 0,
   historyVersion = 0,
   vmTimer,
-  vmLabel,
   serverLink,
   themeControl;
 let historyHost,
@@ -184,24 +183,16 @@ async function fetchProviders() {
   // Managed VMs have their own chat entry and never enter the provider picker.
   const list = (await api('/providers')).filter(p => !p.id.startsWith('gcp-vm-'));
   if (providerCount) {
-    const count = list.filter((p) => p.enabled).length;
+    const count = list.filter((p) => p.ready).length;
     providerCount.textContent = count || '';
     providerCount.title = count + ' provider aktif';
   }
   return list;
 }
 function renderVm(vm) {
-  if (!banner || !vmLabel) return;
-  // Power controls do nothing in Cloud Shell. The status in the header still opens the page.
+  if (!banner) return;
+  // Power controls do nothing in Cloud Shell. Pengaturan still links to the page.
   serverLink.hidden = !!vm.cloud_shell;
-  const state = vm.cloud_shell ? 'Cloud Shell' : vm.on_gce
-    ? vm.fake
-      ? 'Simulasi VM'
-      : vm.status || 'Compute Engine'
-    : 'Server lokal';
-  vmLabel.textContent = state;
-  vmLabel.closest('a').title = 'Server dashboard: ' + state;
-  vmLabel.closest('a').dataset.state = vm.on_gce && vm.status !== 'RUNNING' ? 'idle' : 'online';
   const seconds = vm.autostop?.seconds_until_stop;
   const warn =
     vm.power_enabled && vm.on_gce && vm.status === 'RUNNING' && seconds != null && seconds <= 300;
@@ -255,6 +246,10 @@ function settingsPage() {
   return [
     heading('Pengaturan', 'Atur tampilan dashboard di perangkat ini.'),
     panel('Tema', options),
+    // In Cloud Shell the page has no navigation entry.
+    serverLink.hidden
+      ? panel('Server', el('a', { class: 'btn', href: '#server' }, icon('server', 16), 'Lihat status server dashboard'))
+      : null,
     auth.enabled
       ? panel(
           'Sesi',
@@ -409,7 +404,6 @@ function shell() {
   // Stays hidden until /vm tells where the dashboard runs.
   serverLink = mainNav.querySelector('[data-page=server]');
   serverLink.hidden = true;
-  vmLabel = el('span', {}, 'Server');
   themeControl = button(
     'Ganti tema',
     'sun',
@@ -431,7 +425,6 @@ function shell() {
     el(
       'div',
       { class: 'appbar-tools' },
-      el('a', { href: '#server', class: 'top-status' }, el('span', { class: 'status-dot' }), vmLabel),
       menuButton,
       themeControl,
       el('a', { href: '#settings', class: 'btn icon-only quiet', 'data-page': 'settings', title: 'Pengaturan', 'aria-label': 'Pengaturan' },

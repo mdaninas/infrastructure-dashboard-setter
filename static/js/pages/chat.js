@@ -33,12 +33,24 @@ const samples = [
   ],
   ['text', 'Buat ringkasan', 'Padatkan teks menjadi tiga poin.', 'Ringkas teks berikut dalam tiga poin utama.\n\n']
 ];
+const locks = {
+  vm: 'VM belum siap menjawab. Periksa statusnya di LLM VM.',
+  none: 'Belum ada inferensi yang aktif. Deploy model ke GCP atau hubungkan provider untuk mulai chat.',
+  offline: 'Server model tidak dapat dihubungi. Nyalakan servernya atau pilih provider lain.'
+};
 const pendingSaves = new Map();
 const draftPrefix = 'llm.dashboard.draft/';
 const draftImages = new Map();
 
 export function allowsChatImages(vm) {
   return !vm || vm.task === 'vision' || vm.task === 'image-classification';
+}
+
+// Returns why chat is closed, or null when a model can answer.
+export function chatLock({ vm, providers = [], offline = false }) {
+  if (vm) return vm.status === 'ready' ? null : 'vm';
+  if (!providers.some((p) => p.ready)) return 'none';
+  return offline ? 'offline' : null;
 }
 
 export function chatContent(text, attachments) {
@@ -177,10 +189,12 @@ export async function chatPage(view, ctx) {
     title: 'Percakapan baru', messages: [], params: {},
     ...(fixed || (preference.provider_id?.startsWith('gcp-vm-') ? {} : preference))
   };
-  const picker = vm ? null : modelPicker(providers, doc, signal);
-  const hasProvider = vm ? vm.status === 'ready' : providers.some((p) => p.enabled);
+  // The picker reports a server that stops or starts answering.
+  const picker = vm ? null : modelPicker(providers, doc, signal, () => drawLock());
+  const locked = () => chatLock({ vm, providers, offline: picker?.offline() });
   function targetModel() {
-    if (!hasProvider) throw new Error(vm ? 'Nyalakan VM dari halaman LLM VM terlebih dahulu.' : 'Aktifkan provider.');
+    const reason = locked();
+    if (reason) throw new Error(locks[reason]);
     return fixed || picker.value();
   }
   const draftKey = () => ctx.draftPrefix + (doc.id || '');
@@ -193,7 +207,7 @@ export async function chatPage(view, ctx) {
     class: 'chat-input',
     rows: 1,
     'aria-label': 'Pesan',
-    placeholder: hasProvider ? 'Tulis pesan untuk model…' : 'Tulis draf pesan…'
+    placeholder: 'Tulis pesan untuk model…'
   });
   try {
     input.value = sessionStorage.getItem(draftPrefix + draftKey()) || '';
@@ -233,7 +247,7 @@ export async function chatPage(view, ctx) {
     );
   }
   async function addImages(files) {
-    if (busy || signal.aborted || !allowImages) return;
+    if (busy || signal.aborted || !allowImages || locked()) return;
     if (classifyImage && files.length + attachments.length > 1)
       return notify('Gunakan satu gambar per klasifikasi.', true);
     loadingImages++;
@@ -274,7 +288,7 @@ export async function chatPage(view, ctx) {
     }
   });
   document.addEventListener('paste', e => {
-    if (busy || e.defaultPrevented || document.querySelector('dialog[open]') ||
+    if (busy || locked() || e.defaultPrevented || document.querySelector('dialog[open]') ||
         (e.target !== input && e.target.closest?.('input,textarea,select,[contenteditable]'))) return;
     const { files, items } = e.clipboardData || {};
     const images = (files?.length ? Array.from(files) : Array.from(items || [], item => item.getAsFile()))
@@ -301,12 +315,11 @@ export async function chatPage(view, ctx) {
     el('kbd', {}, 'Shift + Enter'), 'baris baru'
   );
   function updateSend() {
-    send.disabled = !busy && (!hasProvider || voice.active() || loadingImages > 0 ||
+    send.disabled = !busy && (!!locked() || voice.active() || loadingImages > 0 ||
       (classifyImage ? !attachments.length : !input.value.trim() && !attachments.length));
-    const label = busy ? 'Model sedang merespons…' : loadingImages ? 'Memuat gambar…'
-      : !hasProvider && (input.value || attachments.length) ? (vm ? 'VM belum siap.' : 'Aktifkan provider untuk mengirim.') : '';
+    const label = busy ? 'Model sedang merespons…' : loadingImages ? 'Memuat gambar…' : '';
     if (status.textContent !== label) status.textContent = label;
-    keyHint.hidden = !hasProvider || busy || loadingImages > 0;
+    keyHint.hidden = busy || loadingImages > 0;
   }
   function resizeInput() {
     input.style.height = 'auto';
@@ -322,7 +335,7 @@ export async function chatPage(view, ctx) {
     attach.disabled = value;
     voice.button.disabled = value;
     if (picker) {
-      picker.provider.disabled = value || !hasProvider;
+      picker.provider.disabled = value || !providers.some((p) => p.ready);
       picker.input.disabled = value || !picker.provider.value;
     }
     send.replaceChildren(el('span', {}, value ? 'Hentikan' : 'Kirim'), icon(value ? 'stop' : 'send', 16));
@@ -332,7 +345,37 @@ export async function chatPage(view, ctx) {
     settingsButton.disabled = value;
     more.disabled = value || !doc.id;
   }
+  function drawLock() {
+    // Let a response that is already running finish before closing the composer.
+    if (busy) return;
+    const reason = locked();
+    composer.hidden = !!reason;
+    lock.hidden = !reason;
+    if (!reason) resizeInput();
+    else if (voice.active()) voice.button.click();
+    lock.replaceChildren(...(reason ? [
+      el('p', { role: 'status' }, icon('alert', 16), locks[reason]),
+      reason === 'vm' ? el('a', { class: 'btn primary', href: '#llm' }, icon('server', 16), 'LLM VM')
+        : group(
+            reason === 'offline'
+              ? button('Periksa lagi', 'refresh', recheck, 'primary')
+              : el('a', { class: 'btn primary', href: '#llm' }, icon('server', 16), 'Deploy model ke GCP'),
+            el('a', { class: 'btn', href: '#providers' }, icon('provider', 16),
+              reason === 'offline' ? 'Kelola provider' : 'Hubungkan provider'))
+    ] : []));
+    updateSend();
+    const position = stage.scrollTop;
+    replaceMessages();
+    stage.scrollTop = position;
+  }
+  async function recheck({ currentTarget }) {
+    currentTarget.disabled = true;
+    await picker.recheck();
+    currentTarget.disabled = false;
+    if (picker.offline() && !signal.aborted) notify('Server model masih belum merespons.', true);
+  }
   function drawEmpty() {
+    const open = !locked();
     const taskHint = {
       vision: 'Tempel gambar dengan Ctrl+V atau tulis pesan.',
       'image-classification': 'Tempel satu gambar dengan Ctrl+V untuk melihat prediksi kelas.',
@@ -344,15 +387,15 @@ export async function chatPage(view, ctx) {
       'div',
       { class: 'chat-welcome' },
       orb('chat-orbit'),
-      el('h2', {}, 'Apa yang ingin Anda uji?'),
+      el('h2', {}, open ? 'Apa yang ingin Anda uji?' : 'Chat belum tersedia'),
       el(
         'p',
         {},
-        hasProvider
+        open
           ? taskHint || 'Tulis prompt sendiri atau mulai dari salah satu contoh.'
-          : vm ? 'VM belum siap. Riwayat tetap dapat dibaca.' : 'Hubungkan provider untuk mulai chat.'
+          : 'Pesan bisa dikirim setelah ada model yang siap menjawab. Riwayat tetap dapat dibaca.'
       ),
-      hasProvider && (!taskHint || vm.task === 'vision')
+      open && (!taskHint || vm.task === 'vision')
         ? el(
             'div',
             { class: 'chat-prompts' },
@@ -376,9 +419,7 @@ export async function chatPage(view, ctx) {
               )
             )
           )
-        : hasProvider ? null : vm ? el('a', { class: 'btn', href: '#llm' }, 'LLM VM') : el('div', { class: 'actions chat-connect' },
-            el('a', { class: 'btn primary', href: '#llm' }, icon('server', 16), 'Deploy model ke GCP'),
-            el('a', { class: 'btn', href: '#providers' }, icon('provider', 16), 'Hubungkan provider'))
+        : null
     );
   }
   function replaceMessages() {
@@ -407,11 +448,11 @@ export async function chatPage(view, ctx) {
       const tools = group(
         button('Salin pesan', 'copy', () => copy(textContent(m.content)), 'icon-only quiet small')
       );
-      if (hasProvider && user)
+      if (!locked() && user)
         tools.append(
           button('Edit dan kirim ulang', 'edit', () => editAt(i), 'icon-only quiet small')
         );
-      else if (hasProvider && i === doc.messages.length - 1)
+      else if (!locked() && i === doc.messages.length - 1)
         tools.append(
           button(
             'Buat ulang respons',
@@ -515,7 +556,7 @@ export async function chatPage(view, ctx) {
       const atEnd = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
       const readingPosition = stage.scrollTop;
       setBusy(false);
-      replaceMessages();
+      drawLock();
       stage.scrollTop = atEnd ? stage.scrollHeight : readingPosition;
       if (doc.id) await save(doc, scope);
       if (!ctx.signal.aborted && !matchMedia('(pointer: coarse)').matches) input.focus({ preventScroll: true });
@@ -543,7 +584,7 @@ export async function chatPage(view, ctx) {
     await generate();
   }
   input.addEventListener('keydown', (e) => {
-    if (hasProvider && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       guarded(submit);
     }
@@ -628,6 +669,7 @@ export async function chatPage(view, ctx) {
     voice.status,
     el('div', { class: 'chat-compose-actions' }, group(file, attach, voice.button, status), group(keyHint, send))
   );
+  const lock = el('div', { class: 'chat-lock', hidden: true });
   view.replaceChildren(
     el(
       'section',
@@ -635,15 +677,15 @@ export async function chatPage(view, ctx) {
       el('header', { class: 'chat-toolbar' },
         el('div', { class: 'chat-id' }, el('h1', {}, vm ? vm.name : 'Chat provider'),
           el('p', {}, vm ? vm.project + ' · ' + vm.zone : 'Percakapan dengan provider eksternal')), vm
-        ? el('div', { class: 'vm-chat-model' }, el('small', {}, hasProvider ? 'Model VM' : 'VM belum siap'), el('strong', { title: vm.model }, vm.model))
+        ? el('div', { class: 'vm-chat-model' }, el('small', {}, locked() ? 'VM belum siap' : 'Model VM'), el('strong', { title: vm.model }, vm.model))
         : picker.view, group(singleInput ? null : settingsButton, more)),
       stage,
-      el('div', { class: 'chat-composer-wrap' }, composer)
+      el('div', { class: 'chat-composer-wrap' }, composer, lock)
     )
   );
   setBusy(false);
   drawAttachments();
   resizeInput();
-  replaceMessages();
+  drawLock();
   if (doc.messages.length) stage.scrollTop = stage.scrollHeight;
 }

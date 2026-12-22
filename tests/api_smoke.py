@@ -32,7 +32,8 @@ def free_port():
 class Client:
     def __init__(self, root):
         self.root = root
-        self.http = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+        self.cookies = CookieJar()
+        self.http = build_opener(ProxyHandler({}), HTTPCookieProcessor(self.cookies))
 
     def request(self, path, method="GET", body=None, status=200, headers=None):
         request = Request(self.root + path, method=method, headers=headers or {})
@@ -81,6 +82,14 @@ def launch(stack, folder, binary, bind_var, readiness, **settings):
             time.sleep(0.1)
     log.seek(0)
     raise RuntimeError(f"{binary.name} failed to start (exit {proc.poll()}): {log.read().decode(errors='replace')}")
+
+
+def check_storage(folder, words):
+    """Deleted or encrypted text must not remain in the database or its log."""
+    for path in folder.glob("dashboard.db*"):
+        data = path.read_bytes()
+        for word in words:
+            assert word.encode() not in data, (path.name, word)
 
 
 def wait_batch(client, batch_id):
@@ -134,8 +143,13 @@ def check_api(api, mock, legacy, password):
     call("/api/cloud/instances/metrics?project=smoke-test&zone=us-central1-a&name=vm", status=401)
     assert call("/api/auth/status")["enabled"]
     call("/api/auth/login", "POST", {"password": "invalid"}, status=401)
+    call("/api/auth/login", "POST", {"password": "x" * 9000}, status=413)
     call("/api/auth/login", "POST", {"password": password})
     assert call("/api/auth/status")["authenticated"]
+    with api.http.open(api.root, timeout=5) as response:
+        policy = response.headers["Content-Security-Policy"]
+        assert "frame-ancestors 'none'" in policy and "'sha256-" in policy
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
 
     cloud = call("/api/cloud/models")
     call("/api/cloud/instances?project=1234", status=400)
@@ -224,13 +238,32 @@ def check_api(api, mock, legacy, password):
     assert set(call(path + "/models")["models"]) == {"manual", "mock-chat", "mock-reasoner"}
     assert call(path + "/test", "POST")["ok"]
     call("/api/providers/huggingface", "DELETE", status=400)
+    for host in ("169.254.169.254", "0xa9fea9fe", "[::ffff:169.254.169.254]"):
+        call("/api/providers", "POST", {"name": "Metadata", "base_url": f"http://{host}/v1"}, status=400)
     call("/api/providers", "POST", {**provider, "id": "ollama"}, status=400)
 
     messages = [{"role": "user", "content": "Berapa hasil 17 × 23?"}]
-    conv = call("/api/conversations", "POST", {"title": "Test", "messages": messages})
+    # Enabling a hosted provider is not enough to chat. It also needs its key.
+    hub = "/api/providers/huggingface"
+    waiting = call(hub, "PUT", {"enabled": True})
+    assert waiting["enabled"] and not waiting["has_key"] and not waiting["ready"]
+    rejected = call("/api/chat/stream", "POST", {
+        "provider_id": "huggingface", "model": "demo/model", "messages": messages}, status=400)
+    assert "API key" in rejected["error"] and not call("/api/runs")
+    assert call(hub, "PUT", {"api_key": "hf_smoke_test"})["ready"]
+    cleared = call(hub, "PUT", {"api_key": "", "enabled": False})
+    assert not cleared["has_key"] and not cleared["ready"]
+    # A stopped server is reported as offline. A server that answers is not.
+    stopped = call("/api/providers", "POST", {"name": "Stopped", "base_url": f"http://127.0.0.1:{free_port()}/v1"})
+    assert stopped["ready"] and call("/api/providers/" + stopped["id"] + "/models")["offline"]
+    assert not call(path + "/models")["offline"]
+    call("/api/providers/" + stopped["id"], "DELETE")
+
+    conv = call("/api/conversations", "POST", {"title": "private-chat-title", "messages": messages})
     cid = conv["id"]
     conv_path = "/api/conversations/" + cid
-    chat = {"provider_id": pid, "model": "mock-reasoner", "messages": messages, "ref_id": cid}
+    chat = {"provider_id": pid, "model": "mock-reasoner", "messages": messages, "ref_id": cid,
+            "params": {"system": "private-system-prompt"}}
     managed = {**chat, "provider_id": "gcp-vm-unavailable"}
     call("/api/conversations", "POST", managed, status=400)
     call(conv_path, "PUT", managed, status=400)
@@ -326,7 +359,11 @@ def check_api(api, mock, legacy, password):
     call(path, "DELETE")
     call("/api/providers/" + old_id, "DELETE")
     assert not any(p["id"] in [pid, old_id] for p in call("/api/providers"))
+    cookie = {"Cookie": "; ".join(f"{c.name}={c.value}" for c in api.cookies)}
+    copied = Client(api.root)
+    copied.request("/api/vm", headers=cookie)
     call("/api/auth/logout", "POST")
+    copied.request("/api/vm", status=401, headers=cookie)
     assert not call("/api/auth/status")["authenticated"]
     call("/api/vm", status=401)
     def rejected_attempt(index):
@@ -369,6 +406,12 @@ def main():
                      GOOGLE_OAUTH_CLIENT_ID="", GOOGLE_OAUTH_CLIENT_SECRET="", GOOGLE_OAUTH_REDIRECT_URI="",
                      HF_TOKEN="", OPENAI_API_KEY="", OLLAMA_BASE_URL="", VLLM_BASE_URL="", GCP_FAKE="1", GCP_ENABLE_POWER="1")
         check_api(api, mock, legacy, password)
+        check_storage(folder / "db", ["test-private-key", "test-private-header", "hf_smoke_test", "private-system-prompt",
+                                      "private-chat-title"])
+        exposed = subprocess.run([str(args.dashboard.resolve())], cwd=folder, capture_output=True, timeout=15,
+                                 env={**os.environ, "BIND": f"0.0.0.0:{free_port()}", "APP_PASSWORD": "",
+                                      "DATA_DIR": str(folder / "exposed")})
+        assert exposed.returncode == 1 and b"APP_PASSWORD" in exposed.stderr
     print("Passed API integration smoke test")
 
 

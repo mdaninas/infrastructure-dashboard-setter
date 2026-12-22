@@ -18,10 +18,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub mod monitoring;
 pub mod native;
 
 const BASE: &str = "https://compute.googleapis.com/compute/v1/projects";
-const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,
+const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,
     uid!='' AS provisioned, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
@@ -93,6 +94,18 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
     {
         db.exec(
             "ALTER TABLE vm_models ADD COLUMN image TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    if db
+        .query_one(
+            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='monitoring'",
+            [],
+        )?
+        .is_none()
+    {
+        db.exec(
+            "ALTER TABLE vm_models ADD COLUMN monitoring INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -171,6 +184,8 @@ pub struct Create {
     #[serde(default)]
     revision: String,
     task: Option<String>,
+    #[serde(default)]
+    monitoring: bool,
     confirm: bool,
 }
 fn check_names(project: &str, name: &str) -> ApiResult<()> {
@@ -220,8 +235,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
     let machine = validate(input, plan)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -232,7 +247,7 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
             input.disk,
             plan.model,
             hex::encode(rand::random::<[u8; 32]>()),
-            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector
+            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring
         ],
     )?;
     if count == 0 {
@@ -458,7 +473,7 @@ async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
     Ok(())
 }
 
-/// A plain VM has no startup script, inference server or chat provider.
+/// A plain VM has no inference server or chat provider.
 fn is_native(row: &Value) -> bool {
     row["task"] == "native"
 }
@@ -470,6 +485,14 @@ fn startup(row: &Value) -> String {
         .replace("@PROJECTOR@", s(row, "projector"))
         .replace("@VISION_PROBE@", include_str!("vm-vision.py"))
         .replace("@TASK@", s(row, "task"))
+        .replace(
+            "@OPS_AGENT@",
+            if monitoring::enabled(row) {
+                monitoring::SCRIPT
+            } else {
+                "exit 0"
+            },
+        )
         .replace("@TRANSFORMERS@", include_str!("vm-transformers.py"))
         .replace("@GATED@", if row["gated"] == 1 { "yes" } else { "no" })
         .replace(
@@ -496,22 +519,33 @@ fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Ve
         format!("--zone={}", s(row, "zone")),
         format!("--machine-type={}", s(row, "machine")),
         "--network=default".into(),
-        "--no-service-account".into(),
-        "--no-scopes".into(),
         "--boot-disk-type=pd-balanced".into(),
         "--boot-disk-auto-delete".into(),
         format!("--boot-disk-size={}GB", row["disk"]),
         format!("--labels=llmd-vm={id}"),
         format!("--tags=llmd-{id}"),
     ];
-    if let Some(file) = startup {
+    if monitoring::enabled(row) {
+        args.push(format!(
+            "--service-account={}",
+            monitoring::account(s(row, "project"))
+        ));
+        args.push(format!("--scopes={}", monitoring::SCOPE));
+    } else {
+        args.push("--no-service-account".into());
+        args.push("--no-scopes".into());
+    }
+    // Only model VMs report their setup stage through guest attributes.
+    if startup.is_some() && !is_native(row) {
         args.push("--metadata=enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE".into());
+    } else {
+        args.push("--metadata=block-project-ssh-keys=TRUE".into());
+    }
+    if let Some(file) = startup {
         args.push(format!(
             "--metadata-from-file=startup-script={}",
             file.display()
         ));
-    } else {
-        args.push("--metadata=block-project-ssh-keys=TRUE".into());
     }
     let (project, family) = if is_native(row) {
         native::image(s(row, "image")).ok_or_else(|| bad("Sistem operasi tidak didukung."))?
@@ -536,9 +570,13 @@ async fn create_instance(row: &Value, startup: Option<&std::path::Path>) -> ApiR
     run(row, &args.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 async fn provision(st: &Shared, row: &Value) -> ApiResult<()> {
-    if is_native(row) {
+    let script = if !is_native(row) {
+        startup(row)
+    } else if monitoring::enabled(row) {
+        monitoring::SCRIPT.to_owned()
+    } else {
         return create_instance(row, None).await;
-    }
+    };
     let id = s(row, "id");
     let file = st
         .cfg
@@ -554,7 +592,7 @@ async fn provision(st: &Shared, row: &Value) -> ApiResult<()> {
     use std::io::Write;
     options
         .open(&file)
-        .and_then(|mut f| f.write_all(startup(row).as_bytes()))
+        .and_then(|mut f| f.write_all(script.as_bytes()))
         .map_err(|_| bad("Tidak dapat menyiapkan skrip VM."))?;
     let result = create_instance(row, Some(&file)).await;
     let _ = std::fs::remove_file(file);
@@ -828,6 +866,17 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
                 row["projector"].as_str(),
             )
             .await?;
+        }
+        if monitoring::enabled(row) {
+            progress(
+                db,
+                row,
+                "create",
+                "creating",
+                "Menyiapkan service account monitoring…",
+                0.0,
+            )?;
+            monitoring::prepare(row).await?;
         }
         if db.exec(
             "UPDATE vm_models SET touched=1 WHERE id=? AND rev=?",
@@ -1119,6 +1168,7 @@ mod tests {
             machine: String::new(),
             revision: String::new(),
             task: None,
+            monitoring: false,
             confirm: true,
         }
     }
@@ -1252,6 +1302,9 @@ mod tests {
         assert!(script.contains("hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M"));
         assert!(script.contains("127.0.0.1:11434") && script.contains("35.235.240.0/20"));
         assert!(script.contains(s(&row, "secret")) && !script.contains("@IMAGE@"));
+        assert!(!script.contains("cloud-ops-agent") && !script.contains("@OPS_AGENT@"));
+        row["monitoring"] = json!(1);
+        assert!(startup(&row).contains("add-google-cloud-ops-agent-repo.sh"));
         let vm = json!({"id":"123","labels":{"llmd-vm":row["id"]}});
         assert!(owned(&row, &vm));
         assert!(!owned(&row, &json!({"id":"123","labels":{}})));

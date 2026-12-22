@@ -8,10 +8,10 @@
 | **Native VM** | Create and manage [plain VMs](#create-a-vm-without-a-model) and copy their SSH commands. |
 | **LLM VM** | Deploy and manage models on [Compute Engine](compute-engine-models.md#deploy-a-model-to-compute-engine) and [Cloud Run](cloud-run.md#deploy-to-cloud-run), [estimate model requirements](compute-engine-models.md#estimate-model-requirements), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
-| **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where the **Cloud Shell** status in the header still opens it. |
+| **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where **Pengaturan** links to it. |
 | **Pengaturan** | Choose the system, light or dark theme, and sign out. |
 
-Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**.
+Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**. The message box stays closed until a VM, Cloud Run model, or connected provider can answer.
 
 Usage rings on **Server** turn amber at 75% and red at 90%. On phones, the navigation moves to tabs at the bottom, chat history opens from the clock button, and each VM in the inventory appears as a labeled block.
 
@@ -36,7 +36,19 @@ Select a VM name in **Daftar VM**. The page shows current CPU, memory, disk spac
 | Memory | None on E2 machines. Other machines need the Ops Agent |
 | Disk space and GPU | [Ops Agent](https://docs.cloud.google.com/monitoring/agent/ops-agent/installation) in the VM |
 
-The Ops Agent also needs [credentials to send metrics](https://docs.cloud.google.com/monitoring/agent/ops-agent/authorization), such as a service account with the Monitoring Metric Writer role. VMs created by this dashboard have no service account, so attach one before you install the agent.
+To get these on a new VM, select [**Pasang Ops Agent untuk monitoring lengkap**](#install-the-ops-agent) when you create it. An existing VM needs [credentials to send metrics](https://docs.cloud.google.com/monitoring/agent/ops-agent/authorization), such as a service account with the Monitoring Metric Writer role, before you install the agent yourself.
+
+### Install the Ops Agent
+
+The option is off by default in the **Native VM** and **LLM VM** forms. When you select it, the dashboard:
+
+1. Enables the IAM, Cloud Resource Manager and Cloud Monitoring APIs.
+2. Creates the service account `llmd-monitoring` once per project and grants it only [Monitoring Metric Writer](https://docs.cloud.google.com/iam/docs/roles-permissions/monitoring). Your account needs permission to create service accounts, change the project's IAM policy and use the service account (`iam.serviceAccounts.actAs`). Project owners have these.
+3. Attaches the account to the VM with the `monitoring.write` scope and installs the agent on first boot. A failed installation is retried on the next boot and does not stop a model from starting.
+
+The agent sends only memory, disk space and GPU utilization, once per minute, and no logs. Google [bills agent metrics by volume](https://cloud.google.com/products/observability/pricing) after the first 150 MiB per month for each billing account. A VM that is always on sends an estimated 5 to 20 MiB per month. GPU data also needs the NVIDIA driver, which model VMs install and plain VMs do not. After installing it on a plain VM, run `sudo systemctl restart google-cloud-ops-agent`.
+
+Deleting a VM keeps the service account because other VMs can use it. When no VM needs it, delete `llmd-monitoring` in the console.
 
 The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/custom-metrics/reading-metrics). If the API is off, a Cloud Shell dashboard offers **Aktifkan Cloud Monitoring API** and asks for confirmation. The account needs `compute.instances.get`, `monitoring.timeSeries.list` and `serviceusage.services.use`. Reads are [free for the first 1 million time series per billing account](https://cloud.google.com/products/observability/pricing). Each refresh returns at most 10.
 
@@ -50,4 +62,4 @@ Open **Native VM** to launch an empty Compute Engine VM and install your own sof
 4. When the card shows **Aktif**, use **Salin perintah SSH** and run the command in Cloud Shell. Your account needs permission to [connect through IAP](https://docs.cloud.google.com/compute/docs/connect/ssh-using-iap) and manage the VM's SSH keys.
 5. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rule.
 
-The dashboard installs nothing on these VMs, including NVIDIA drivers, and does not list them as chat models. They have an ephemeral external IP, no attached service account, and block project-wide SSH keys. Rules already in your default network, such as `default-allow-ssh`, also apply. To serve web traffic, add your own firewall rule.
+The dashboard installs nothing on these VMs, including NVIDIA drivers, unless you select the [Ops Agent](#install-the-ops-agent), and does not list them as chat models. They have an ephemeral external IP, no attached service account without that option, and block project-wide SSH keys. Rules already in your default network, such as `default-allow-ssh`, also apply. To serve web traffic, add your own firewall rule.

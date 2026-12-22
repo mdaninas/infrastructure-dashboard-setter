@@ -13,6 +13,9 @@
 | HTTPS is unavailable | Check that the domain points to the VM's external IP and that TCP ports 80 and 443 are reachable. Check the Caddy logs below. |
 | Cloud Shell still asks to connect Google Cloud | In the Cloud Shell terminal, run `gcloud auth list` and check that an account is active. If none is, run `gcloud auth login`. Restart the launcher and click **Authorize** if Cloud Shell asks. |
 | The project list is empty | Check project read access. For OAuth, enable the [Cloud Resource Manager API](https://console.cloud.google.com/apis/library/cloudresourcemanager.googleapis.com) in the project that owns your OAuth client. You can also enter the project ID manually. |
+| Chat shows **Chat belum tersedia** | Deploy a model or connect a provider. A provider marked **Butuh API key** is enabled but has no key. If the page reports that the model server cannot be reached, start the server and select **Periksa lagi**. |
+| The dashboard exits and asks for `APP_PASSWORD` | It listens on a network address without a password. Set `APP_PASSWORD`, or use `BIND=127.0.0.1:8080` for local use. |
+| A provider lost its API key after a restore | Provider credentials are encrypted with the dashboard's secret key. Restore the matching `.secret_key` file or `SECRET_KEY` value, or enter the API key again. |
 | The model is ready but Chat returns a permission error | Check the calling service account's Cloud Run Invoker role and, for OAuth, the user's token creation role. |
 
 To check the containers and their latest logs, run these commands on the VM.

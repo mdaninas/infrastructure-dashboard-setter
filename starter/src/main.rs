@@ -1,8 +1,9 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
-    http::{StatusCode, header},
-    response::Html,
+    extract::{ConnectInfo, DefaultBodyLimit, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware,
+    response::{Html, Response},
     routing::{get, post},
 };
 use reqwest::{Client, Url};
@@ -10,20 +11,26 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, VecDeque},
     env,
     error::Error,
+    net::{IpAddr, SocketAddr},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
 
 const METADATA_TOKEN: &str =
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token";
 
+const FAIL_WINDOW: Duration = Duration::from_secs(600);
+const MAX_FAILS: usize = 10;
+
 struct App {
+    fails: Mutex<HashMap<String, VecDeque<Instant>>>,
     password_hash: [u8; 32],
     dashboard: Url,
     instance: String,
@@ -48,12 +55,62 @@ fn error(status: StatusCode, message: &str) -> ApiError {
     (status, Json(json!({ "error": message })))
 }
 
-fn authorize(app: &App, input: &Input) -> Result<(), ApiError> {
-    let hash: [u8; 32] = Sha256::digest(input.password.as_bytes()).into();
-    if !bool::from(hash.ct_eq(&app.password_hash)) {
-        return Err(error(StatusCode::UNAUTHORIZED, "Kata sandi salah."));
+/// Cloud Run appends the caller's address as the last X-Forwarded-For entry.
+/// Earlier entries come from the caller and can be forged.
+fn client_key(app: &App, peer: SocketAddr, headers: &HeaderMap) -> String {
+    let forwarded = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .next_back()
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+        .filter(|_| app.simulated_power.is_none());
+    match forwarded.unwrap_or(peer.ip()).to_canonical() {
+        // One IPv6 subscriber usually controls a whole /64.
+        IpAddr::V6(v6) => format!("{:x?}", &v6.segments()[..4]),
+        v4 => v4.to_string(),
     }
-    Ok(())
+}
+
+fn authorize(app: &App, client: String, input: &Input) -> Result<(), ApiError> {
+    let hash: [u8; 32] = Sha256::digest(input.password.as_bytes()).into();
+    let valid = bool::from(hash.ct_eq(&app.password_hash));
+    let mut fails = app.fails.lock().unwrap();
+    fails.retain(|_, q| q.back().is_some_and(|last| last.elapsed() < FAIL_WINDOW));
+    if let Some(q) = fails.get_mut(&client) {
+        while q.front().is_some_and(|t| t.elapsed() >= FAIL_WINDOW) {
+            q.pop_front();
+        }
+        if q.len() >= MAX_FAILS {
+            return Err(error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Terlalu banyak percobaan. Coba lagi dalam 10 menit.",
+            ));
+        }
+    }
+    if valid {
+        fails.remove(&client);
+        return Ok(());
+    }
+    fails.entry(client).or_default().push_back(Instant::now());
+    Err(error(StatusCode::UNAUTHORIZED, "Kata sandi salah."))
+}
+
+async fn security_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
 }
 
 impl App {
@@ -137,8 +194,13 @@ impl App {
     }
 }
 
-async fn status(State(app): State<Arc<App>>, Json(input): Json<Input>) -> ApiResult {
-    authorize(&app, &input)?;
+async fn status(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Input>,
+) -> ApiResult {
+    authorize(&app, client_key(&app, peer, &headers), &input)?;
     let state = if let Some(power) = &app.simulated_power {
         if power.load(Ordering::Relaxed) {
             "RUNNING"
@@ -160,8 +222,8 @@ async fn status(State(app): State<Arc<App>>, Json(input): Json<Input>) -> ApiRes
     })))
 }
 
-async fn change_power(app: Arc<App>, input: Input, action: &str) -> ApiResult {
-    authorize(&app, &input)?;
+async fn change_power(app: Arc<App>, client: String, input: Input, action: &str) -> ApiResult {
+    authorize(&app, client, &input)?;
     if action == "stop" && input.confirm != "STOP" {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -176,12 +238,24 @@ async fn change_power(app: Arc<App>, input: Input, action: &str) -> ApiResult {
     Ok(Json(json!({"ok": true})))
 }
 
-async fn start(State(app): State<Arc<App>>, Json(input): Json<Input>) -> ApiResult {
-    change_power(app, input, "start").await
+async fn start(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Input>,
+) -> ApiResult {
+    let client = client_key(&app, peer, &headers);
+    change_power(app, client, input, "start").await
 }
 
-async fn stop(State(app): State<Arc<App>>, Json(input): Json<Input>) -> ApiResult {
-    change_power(app, input, "stop").await
+async fn stop(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(input): Json<Input>,
+) -> ApiResult {
+    let client = client_key(&app, peer, &headers);
+    change_power(app, client, input, "stop").await
 }
 
 fn required(key: &str) -> Result<String, String> {
@@ -227,6 +301,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .pop_if_empty()
         .extend(["projects", &project, "zones", &zone, "instances", &instance]);
     let app = Arc::new(App {
+        fails: Mutex::default(),
         password_hash,
         dashboard,
         instance,
@@ -257,11 +332,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/start", post(start))
         .route("/api/stop", post(stop))
         .layer(DefaultBodyLimit::max(8192))
+        .layer(middleware::map_response(security_headers))
         .with_state(app);
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8080".into()).parse()?;
     let addr = if fake { "127.0.0.1" } else { "0.0.0.0" };
     let listener = tokio::net::TcpListener::bind((addr, port)).await?;
     eprintln!("Starter berjalan pada {addr}:{port}");
-    axum::serve(listener, router).await?;
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

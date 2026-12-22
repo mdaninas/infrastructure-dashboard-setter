@@ -77,6 +77,13 @@ export function vmPricing(machine, check, format) {
   return null;
 }
 
+// Shared by both VM forms. The server creates the account only when this is checked.
+export const agentOption = (input, note = '') => el('label', { class: 'check cloud-consent' }, input,
+  el('span', {}, 'Pasang Ops Agent untuk monitoring lengkap',
+    el('small', { class: 'option-note' }, 'Menampilkan ruang disk, memori, dan GPU di halaman monitoring. ' +
+      'Dashboard membuat service account llmd-monitoring yang hanya bisa mengirim metrik, dan mengaktifkan API IAM, ' +
+      'Resource Manager, dan Monitoring. ' + note)));
+
 export function readyToDeploy(machine, check, access, format) {
   return (!access || access.allowed === true) && !!vmPricing(machine, check, format)
     && (!machine.gpu || (!check.quota_error && check.quota?.remaining >= 1));
@@ -189,7 +196,7 @@ export function computeModels(ctx) {
         statusPill(row.status, stages[row.status])),
       el('p', { class: 'cloud-model' }, row.model),
       chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB',
-        row.task === 'vision' && 'Teks dan gambar'),
+        row.task === 'vision' && 'Teks dan gambar', row.monitoring && 'Ops Agent'),
       step >= 0 && step < steps.length - 1
         ? el('div', { class: 'steps', role: 'progressbar', 'aria-label': stages[row.status],
           'aria-valuemin': 0, 'aria-valuemax': steps.length, 'aria-valuenow': step + 1 },
@@ -214,6 +221,7 @@ export function computeModels(ctx) {
     const sizing = el('details', { class: 'vm-sizing' }); // Kept between redraws so it stays open.
     const alternative = el('section', { class: 'vm-cpu', hidden: true, 'aria-live': 'polite' });
     const hub = el('div', { class: 'vm-hub', hidden: true, 'aria-live': 'polite' });
+    const monitoring = el('input', { type: 'checkbox' });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM dan deploy');
     const advanced = el('details', { class: 'vm-advanced' }, el('summary', {}, 'Sesuaikan mesin, zona, dan disk'),
@@ -224,7 +232,7 @@ export function computeModels(ctx) {
       hub,
       el('div', { class: 'form-grid' }, field('Pilihan cepat', preset), field('Akselerasi', mode)),
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Region', region)),
-      plan, alternative, advanced,
+      plan, alternative, advanced, agentOption(monitoring),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta firewall khusus IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
@@ -547,14 +555,15 @@ export function computeModels(ctx) {
     region.onchange = () => chooseRegion();
     machine.onchange = () => chooseMachine();
     zone.onchange = () => checkCloud();
-    disk.oninput = name.oninput = () => { reset(); display(); };
+    disk.oninput = name.oninput = monitoring.onchange = () => { reset(); display(); };
     consent.onchange = display;
     lookup(0);
     form.onsubmit = async event => {
       event.preventDefault();
       if (!project || !current || submit.disabled || !form.reportValidity() || saving) return;
       const body = { project, name: name.value, model: source, revision: data.revision, task: data.task, zone: zone.value,
-        cpu: current.cpu, machine: current.machine, disk: disk.valueAsNumber, confirm: consent.checked };
+        cpu: current.cpu, machine: current.machine, disk: disk.valueAsNumber,
+        monitoring: monitoring.checked, confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

@@ -20,7 +20,7 @@ python3 ~/cloudshell.py
 | --- | --- |
 | Use a different preview port | `python3 ~/cloudshell.py --port 8081`, then select port 8081 in Web Preview |
 | See a forgotten password | Run `cat ~/.local/share/llm-dashboard/password` in a private terminal |
-| Choose a new password | Stop the process, delete `~/.local/share/llm-dashboard/password`, then restart. Your data stays |
+| Choose a new password | Stop the process, delete `~/.local/share/llm-dashboard/password`, then restart. Your data stays and every open session is signed out |
 | Back up the workspace | Stop the process and securely copy `~/.local/share/llm-dashboard/` including the database, secret key, and password file |
 
 The launcher verifies the release archive against its SHA-256 checksum, extracts the Linux x86_64 binary, and binds it to `127.0.0.1`. It disables power controls for the host. The dashboard asks `gcloud` for short-lived tokens of your Cloud Shell account and never stores them. Anyone signed in to the dashboard can deploy and call Cloud Run models with that account. The login password is stored in a private file under your home directory. Anyone with access to that directory can read it.

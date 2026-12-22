@@ -6,6 +6,12 @@ use std::{path::Path, sync::Mutex};
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode=WAL;
+PRAGMA secure_delete=ON;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  expires_at REAL NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -153,6 +159,12 @@ fn row_to_json(row: &rusqlite::Row, names: &[String]) -> rusqlite::Result<Value>
     Ok(Value::Object(m))
 }
 
+fn truncate_wal(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
+        tracing::warn!("Gagal membersihkan log database: {e}");
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
@@ -176,7 +188,28 @@ impl Db {
 
     pub fn exec<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
         let conn = self.0.lock().unwrap();
-        conn.execute(sql, params)
+        let count = conn.execute(sql, params)?;
+        if count > 0 && sql.trim_start().starts_with("DELETE") {
+            truncate_wal(&conn);
+        }
+        Ok(count)
+    }
+
+    /// secure_delete clears the main file. Older copies can remain in the write-ahead log.
+    pub fn forget_overwritten(&self) {
+        truncate_wal(&self.0.lock().unwrap());
+    }
+
+    /// Databases from before secure_delete can hold deleted rows in free space.
+    /// Rebuild the file once. A failure is retried on the next start.
+    pub fn scrub_once(&self) -> rusqlite::Result<()> {
+        let conn = self.0.lock().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            conn.execute_batch("VACUUM; PRAGMA user_version=1;")?;
+        }
+        truncate_wal(&conn);
+        Ok(())
     }
 
     pub fn get_setting(&self, key: &str) -> Option<Value> {
@@ -207,5 +240,42 @@ pub fn parse_json_fields(v: &mut Value, fields: &[&str]) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on_disk(folder: &Path, needle: &str) -> bool {
+        std::fs::read_dir(folder).unwrap().any(|f| {
+            let bytes = std::fs::read(f.unwrap().path()).unwrap();
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        })
+    }
+
+    #[test]
+    fn deleted_text_leaves_the_database_files() {
+        let folder = std::env::temp_dir().join(format!("llm-db-{}", new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("dashboard.db");
+        let insert = "INSERT INTO conversations(id,title,messages) VALUES(?1,'t',?2)";
+        // A database from an older release keeps deleted rows in free space.
+        {
+            let db = Db::open(&path).unwrap();
+            db.0.lock().unwrap().execute_batch("PRAGMA secure_delete=OFF").unwrap();
+            db.exec(insert, ["old", &"legacy-private ".repeat(2000)]).unwrap();
+            db.exec("DELETE FROM conversations WHERE id='old'", []).unwrap();
+            assert!(on_disk(&folder, "legacy-private"));
+        }
+        let db = Db::open(&path).unwrap();
+        db.scrub_once().unwrap();
+        assert!(!on_disk(&folder, "legacy-private"));
+        db.exec(insert, ["new", &"fresh-private ".repeat(2000)]).unwrap();
+        assert!(on_disk(&folder, "fresh-private"));
+        db.exec("DELETE FROM conversations WHERE id='new'", []).unwrap();
+        assert!(!on_disk(&folder, "fresh-private"));
+        drop(db);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -60,6 +60,11 @@ if [[ "$gpu" == yes ]]; then
   systemctl restart docker
   device=(--gpus all)
 fi
+# Monitoring is optional, so a failed install never blocks the model.
+cat >/var/lib/llmd-ops-agent.sh <<'OPS_AGENT'
+@OPS_AGENT@
+OPS_AGENT
+timeout 600 bash /var/lib/llmd-ops-agent.sh </dev/null || echo 'Ops Agent was not installed.' >&2
 umask 077
 # The model manager is loopback only. IAP clients can access inference and discovery.
 cat >/etc/nginx/sites-available/llmd <<'CONF'

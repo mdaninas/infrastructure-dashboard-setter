@@ -15,7 +15,7 @@ Open [http://localhost](http://localhost). Caddy forwards requests to the dashbo
 
 ## Run with Rust
 
-Install stable Rust, a C/C++ compiler, and CMake. Run `cargo run --locked --bin llm-dashboard`, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The standalone binary uses `./data` by default. Set `DATA_DIR` to change it. Keep the server on loopback when `APP_PASSWORD` is empty.
+Install stable Rust, a C/C++ compiler, and CMake. Run `cargo run --locked --bin llm-dashboard`, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The standalone binary uses `./data` by default. Set `DATA_DIR` to change it. The server refuses to start on a network address when `APP_PASSWORD` is empty.
 
 For a Windows release build, run `cargo build --release --locked --bin llm-dashboard` and launch `target/release/llm-dashboard.exe`. The Rust binary includes the web interface.
 

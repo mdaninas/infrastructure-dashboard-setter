@@ -180,8 +180,27 @@
 .chat-prompts button > svg {
   display: none;
 }
-.chat-connect {
-  margin-top: 14px;
+.chat-lock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 14px 14px 14px 18px;
+  border-radius: 24px;
+  background: var(--surface);
+}
+.chat-lock > p {
+  display: flex;
+  flex: 1 1 260px;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.chat-lock svg {
+  flex: none;
 }
 
 .chat-composer-wrap {

@@ -168,7 +168,7 @@ export async function providerPage(view, ctx) {
         );
         const controls = group();
         if (p.managed) {
-          if (p.enabled && p.models.length)
+          if (p.ready && p.models.length)
             controls.append(button('Pakai di Chat', 'chat', () => useCloudModel(p.id, p.models[0]), 'small primary'));
           controls.append(el('a', { class: 'btn small', href: '#llm' }, icon('server', 15), 'Kelola deployment'));
         } else if (!p.enabled) {
@@ -184,7 +184,7 @@ export async function providerPage(view, ctx) {
           }), 'small');
           controls.append(enable);
         }
-        if (!p.managed && p.enabled) controls.append(button('Buka Chat', 'chat', () => useCloudModel(p.id, p.models[0] || ''), 'small'));
+        if (!p.managed && p.ready) controls.append(button('Buka Chat', 'chat', () => useCloudModel(p.id, p.models[0] || ''), 'small'));
         controls.append(test);
         if (!p.managed) controls.append(button('Edit', 'edit', () => editor(p), 'small'));
         if (!p.builtin && !p.managed)
@@ -212,8 +212,8 @@ export async function providerPage(view, ctx) {
             el('h2', {}, p.name),
             el(
               'span',
-              { class: 'provider-state', 'data-active': String(p.enabled) },
-              p.enabled ? 'Aktif' : 'Nonaktif'
+              { class: 'provider-state', 'data-active': String(p.ready) },
+              p.ready ? 'Aktif' : p.enabled ? 'Butuh API key' : 'Nonaktif'
             )
           ),
           el('code', { class: 'url-line' }, p.base_url),

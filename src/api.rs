@@ -34,7 +34,8 @@ pub fn router() -> Router<Shared> {
             get(|| async { Json(json!({"ok":true,"status":"ok"})) }),
         )
         .route("/api/auth/status", get(auth_status))
-        .route("/api/auth/login", post(login))
+        // Anyone can call this route, so do not buffer a large body.
+        .route("/api/auth/login", post(login).layer(DefaultBodyLimit::max(8192)))
         .route("/api/auth/logout", post(logout))
         .route("/api/providers", get(list_providers).post(create_provider))
         .route(
@@ -161,17 +162,17 @@ async fn login(
     } else {
         None
     };
-    let ip = proxy_ip.unwrap_or(addr.ip()).to_string();
-    auth::check_login(&st, ip, &body.password)?;
+    auth::check_login(&st, proxy_ip.unwrap_or(addr.ip()), &body.password)?;
     Ok(session_response(
         &st,
-        &auth::make_token(&st.cfg.secret_key, st.cfg.session_hours),
+        &auth::start_session(&st)?,
         st.cfg.session_hours.saturating_mul(3600),
     ))
 }
 
-async fn logout(State(st): State<Shared>) -> Response {
-    session_response(&st, "", 0)
+async fn logout(State(st): State<Shared>, headers: HeaderMap) -> ApiResult<Response> {
+    auth::end_session(&st, &headers)?;
+    Ok(session_response(&st, "", 0))
 }
 
 fn provider(st: &Shared, id: &str) -> ApiResult<providers::Provider> {
@@ -220,10 +221,8 @@ fn edit_provider(p: &mut providers::Provider, input: ProviderInput) -> ApiResult
             || url.password().is_some()
             || url.query().is_some()
             || url.fragment().is_some()
-            || matches!(
-                host.as_str(),
-                "metadata" | "metadata.google.internal" | "169.254.169.254" | "[fd20:ce::254]"
-            )
+            || matches!(host.as_str(), "metadata" | "metadata.google.internal")
+            || providers::blocked_url(&url)
         {
             return Err(bad("Gunakan URL HTTP(S) untuk server model"));
         }
@@ -365,7 +364,12 @@ async fn models(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
 }
 
 async fn test_provider(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
-    let mut info = providers::fetch_models(&st, &provider(&st, &id)?).await;
+    let p = provider(&st, &id)?;
+    let mut info = providers::fetch_models(&st, &p).await;
+    // A public catalog can answer without the key that inference requires.
+    if info["error"].is_null() && p.missing_key() {
+        info["error"] = json!(providers::MISSING_KEY);
+    }
     info["ok"] = json!(info["error"].is_null());
     Ok(Json(info))
 }
