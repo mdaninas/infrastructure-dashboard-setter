@@ -7,6 +7,7 @@ import {
   field,
   dialog,
   api,
+  copyText,
   guarded,
   notify,
   download,
@@ -388,18 +389,7 @@ export async function chatPage(view, ctx) {
     );
   }
   function copy(text) {
-    guarded(async () => {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-      else {
-        const temp = el('textarea', { class: 'clipboard', value: text });
-        document.body.append(temp);
-        temp.select();
-        const ok = document.execCommand('copy');
-        temp.remove();
-        if (!ok) throw new Error('Browser tidak dapat menyalin teks.');
-      }
-      notify('Pesan disalin.');
-    });
+    guarded(() => copyText(text, 'Pesan disalin.'));
   }
   function messageNode(m, i) {
     const user = m.role === 'user';

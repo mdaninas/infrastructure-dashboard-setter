@@ -27,7 +27,10 @@ pub struct Choice {
     pub machine: String,
     pub cpu: u32,
     pub ram: u32,
-    gpu: &'static str,
+    /// Billed vCPUs. Shared-core machines are charged for a fraction of the visible CPUs.
+    #[serde(skip)]
+    pub cores: f64,
+    pub gpu: &'static str,
     vram: u32,
     pub disk: u32,
     rate: f64,
@@ -76,6 +79,7 @@ fn choices(weights: f64, ram: u32, vram: u32, gguf: bool) -> Vec<Choice> {
                     machine,
                     cpu,
                     ram: mem,
+                    cores: cpu as f64,
                     gpu,
                     vram: capacity,
                     rate: price,
@@ -139,9 +143,35 @@ fn choices(weights: f64, ram: u32, vram: u32, gguf: bool) -> Vec<Choice> {
     options
 }
 
+/// Machines for plain VMs. There is no model to size, so shared-core E2 is included.
+pub fn native() -> Vec<Choice> {
+    let mut options = Vec::new();
+    for (region, _, rate) in REGIONS {
+        for (size, cores, ram) in [("micro", 0.25, 1), ("small", 0.5, 2), ("medium", 1.0, 4)] {
+            options.push(Choice {
+                machine: format!("e2-{size}"),
+                cpu: 2,
+                ram,
+                cores,
+                gpu: "",
+                vram: 0,
+                disk: 0,
+                rate: rate * cores / 2.0,
+                zones: ["a", "b", "c"].map(|z| format!("{region}-{z}")).into(),
+            });
+        }
+    }
+    options.extend(choices(0.0, 0, 0, true));
+    for option in &mut options {
+        // Suggested size. NVIDIA drivers and CUDA need more room than a base image.
+        option.disk = if option.vram > 0 { 50 } else { 20 };
+    }
+    options
+}
+
 // Reuse the server catalog without a minimum model size for price lookups.
 pub fn machine(machine: &str, zone: &str) -> ApiResult<Choice> {
-    choices(0.0, 0, 0, true)
+    native()
         .into_iter()
         .find(|c| c.machine == machine && c.zones.iter().any(|z| z == zone))
         .ok_or_else(|| bad("Mesin atau zona tidak didukung."))

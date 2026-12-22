@@ -9,6 +9,7 @@ Run the dashboard directly in Google Cloud Shell for interactive use or on a CPU
 | Google Cloud Shell | [Run the dashboard in your current session](#google-cloud-quickstart) |
 | Planning an inference host | [Check existing VMs and estimate model requirements](#plan-infrastructure) |
 | Run a model on a new Compute Engine VM | [Create and manage an inference VM from the dashboard](#deploy-a-model-to-compute-engine) |
+| A VM without a model | [Create and manage a plain VM from the dashboard](#create-a-vm-without-a-model) |
 | A dedicated Compute Engine host | [Create a VM and connect over SSH](#host-on-compute-engine) |
 | An existing Debian or Ubuntu VM | [Install the release package](#install-on-a-vm) |
 | A running dashboard | [Try Hugging Face](#try-hugging-face) or [deploy a model to Cloud Run](#deploy-to-cloud-run) |
@@ -61,7 +62,7 @@ The launcher verifies the release archive against its SHA-256 checksum, extracts
 
 ### View existing VMs
 
-The dashboard opens on **Daftar VM** (VM list). The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter by status, or select a VM name to inspect it in Google Cloud Console. **Segarkan** refreshes the list. The separate **Model di Compute Engine** panel controls only inference VMs created by this dashboard.
+The dashboard opens on **Daftar VM** (VM list). The inventory table lists Compute Engine instances across zones in the selected project, newest first, including stopped machines. Search by name, zone, or machine type, filter by status, or select a VM name to inspect it in Google Cloud Console. **Segarkan** refreshes the list. The separate **Model di Compute Engine** panel controls only inference VMs created by this dashboard. **Native Infra** controls plain VMs created there.
 
 - In Cloud Shell, the launcher reads the [project selected in the console](https://docs.cloud.google.com/shell/docs/how-cloud-shell-works) at startup. It uses [gcloud compute instances list](https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/list) under your authorized Cloud Shell account. Restart the launcher after switching projects. People signed in to this dashboard can see that inventory.
 - On other hosts, [connect Google Cloud](#connect-google-cloud) and select or enter a project. The dashboard uses the [Compute Engine aggregated list API](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/aggregatedList). Enable the Compute Engine API and grant the selected identity `compute.instances.list`. A connection error and an empty project have separate messages.
@@ -76,6 +77,18 @@ The dashboard opens on **Daftar VM** (VM list). The inventory table lists Comput
 The estimate uses 4, 2, 1.1, or 0.6 bytes per parameter for FP32, FP16/BF16, 8-bit, or 4-bit weights. Quantization overhead varies. The [KV cache](https://huggingface.co/docs/transformers/en/kv_cache) uses 16-bit keys and values and accounts for local and full attention when the configuration describes both. Override the per-token cache size when the engine or architecture differs. The manual 128 KiB default is illustrative.
 
 Allow for runtime overhead (default 15%, at least 1 GiB), 2 GiB extra for the OS on CPU hosts, and 20 GiB of disk beyond one copy of the weights. These are planning assumptions for text inference. Validate the checkpoint format, actual free memory, throughput, and [GPU availability](https://docs.cloud.google.com/compute/docs/regions-zones/gpu-regions-zones) before spending money. The estimator does not change the available Cloud Run presets.
+
+## Create a VM without a model
+
+Open **Native Infra** in the sidebar to launch an empty Compute Engine VM and install your own software. It needs the [Cloud Shell dashboard](#google-cloud-quickstart) in standard mode. Elsewhere, the page previews machines and local cost estimates only.
+
+1. Select **Buat VM**. Choose a name, operating system (Ubuntu 26.04, 24.04 or 22.04 LTS, Debian 13 or 12), region, zone, machine and a boot disk of 10–1,000 GB. Machines range from the shared-core `e2-micro` to `e2-standard-16`, plus T4, L4 and A100 GPUs where the region offers them.
+2. Review the hourly and monthly estimate. CPU machines fall back to local rates if live pricing is unavailable. GPU machines need live prices and one available GPU in the regional and global quota.
+3. Confirm the cost and click **Buat VM**. The dashboard enables the Compute Engine and IAP APIs, adds a firewall rule for SSH from IAP (`35.235.240.0/20`, port 22) for this VM, and creates it.
+4. When the card shows **Aktif**, use **Salin perintah SSH** and run the command in Cloud Shell. Your account needs permission to [connect through IAP](https://docs.cloud.google.com/compute/docs/connect/ssh-using-iap) and manage the VM's SSH keys.
+5. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rule.
+
+The dashboard installs nothing on these VMs, including NVIDIA drivers, and does not list them as chat models. They have an ephemeral external IP, no attached service account, and block project-wide SSH keys. Rules already in your default network, such as `default-allow-ssh`, also apply. To serve web traffic, add your own firewall rule.
 
 ## Deploy a model to Compute Engine
 

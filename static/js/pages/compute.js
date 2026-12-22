@@ -10,11 +10,11 @@ const stages = {
   checking: 'Memeriksa koneksi', deleting: 'Menghapus VM', failed: 'Gagal'
 };
 const steps = ['creating', 'drivers', 'installing', 'authorizing', 'downloading', 'starting', 'ready'];
-const labels = { start: 'Nyalakan', stop: 'Matikan', delete: 'Hapus VM', retry: 'Coba lagi' };
+export const labels = { start: 'Nyalakan', stop: 'Matikan', delete: 'Hapus VM', retry: 'Coba lagi' };
 const tasks = { chat: 'Chat teks', vision: 'Chat multimodal', speech: 'Transkripsi suara',
   seq2seq: 'Generasi teks', classification: 'Klasifikasi teks', 'image-classification': 'Klasifikasi gambar', embedding: 'Embedding teks' };
 
-const inRegion = (c, region) => c.zones.some(zone => zone.startsWith(region + '-'));
+export const inRegion = (c, region) => c.zones.some(zone => zone.startsWith(region + '-'));
 const choices = (data, mode) => data.options.filter(c =>
   mode === 'auto' || (mode === 'gpu' ? !!c.gpu : !c.gpu));
 
@@ -58,7 +58,7 @@ export function vmPricing(machine, check, format) {
   const { rates } = check;
   if (rates && [rates.compute, rates.disk, rates.ipv4].every(n => Number.isFinite(n) && n > 0)
       && Number.isFinite(rates.gpu) && rates.gpu >= 0) return 'gcp';
-  if (format === 'GGUF' && machine.gpu === '' && (check.price_error || rates === null)
+  if (['GGUF', 'native'].includes(format) && machine.gpu === '' && (check.price_error || rates === null)
       && !check.quota_error && Number.isFinite(machine.rate) && machine.rate > 0) return 'local';
   return null;
 }
@@ -66,6 +66,52 @@ export function vmPricing(machine, check, format) {
 export function readyToDeploy(machine, check, access, format) {
   return (!access || access.allowed === true) && !!vmPricing(machine, check, format)
     && (!machine.gpu || (!check.quota_error && check.quota?.remaining >= 1));
+}
+
+// Start, stop, retry or delete any VM created by this dashboard.
+export function powerDialog(row, action, { signal, done }) {
+  const deleting = action === 'delete', native = row.task === 'native';
+  const input = el('input', { required: true, autocomplete: 'off' });
+  const go = el('button', { type: 'submit', class: 'btn ' + (deleting ? 'danger' : 'primary'), disabled: deleting }, labels[action]);
+  input.oninput = () => { go.disabled = input.value !== row.name; };
+  const form = el('form', { class: 'stack' },
+    el('p', {}, row.project, ' · ', row.zone, ' · ', row.machine),
+    el('p', {}, deleting ? (native ? 'VM, seluruh isi disk boot, dan aturan firewall khusus akan dihapus permanen.'
+        : 'VM, disk boot, aturan IAP khusus, dan koneksi model akan dihapus permanen.')
+      : action === 'stop' ? (native ? 'Semua proses di VM berhenti.' : 'Model berhenti merespons.') + ' Biaya penyimpanan disk tetap berjalan.'
+      : 'VM yang berjalan dikenai biaya komputasi, disk, dan jaringan.'),
+    deleting ? field('Ketik ' + row.name + ' untuk menghapus', input) : null, group(go));
+  const modal = dialog(labels[action] + ' · ' + row.name, form);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (go.disabled || (deleting && input.value !== row.name)) return;
+    go.disabled = input.disabled = true;
+    try {
+      await api(route + '/' + idPath(row.id) + '/' + action,
+        { method: 'POST', body: { confirm: true, name: row.name }, signal });
+      modal.close();
+      await done();
+    } catch (err) { if (!signal.aborted) notify(err.message, true); }
+    finally { go.disabled = input.disabled = false; }
+  };
+}
+
+export function costDetails(cost, label, strong = false) {
+  return [
+    el(strong ? 'strong' : 'small', {}, label),
+    el('div', { class: 'vm-prices' }, [['Jam', cost.hourly, 3], ['24 jam', cost.hourly * 24, 2], ['730 jam', cost.hourly * 730, 2]]
+      .map(([unit, value, digits]) => el('div', {}, el('small', {}, unit), el('strong', {}, 'US$' + value.toFixed(digits))))),
+    el('small', {}, 'Perkiraan termasuk mesin, IPv4 dan disk. Disk saat mati ≈ US$' + cost.diskMonth.toFixed(2) +
+      '/bulan. Di luar transfer data, diskon dan pajak.')
+  ];
+}
+
+export function quotaDetails(gpu, region, { regional, global, remaining }) {
+  const line = q => q.remaining + ' tersisa dari ' + q.limit + ' · ' + q.usage + ' terpakai';
+  return el('div', { class: 'vm-quota' },
+    el('strong', {}, 'Kuota ' + gpu + ' · ' + remaining + ' tersedia'),
+    el('small', {}, region + ' · ' + line(regional)),
+    el('small', {}, 'Semua region · ' + line(global)));
 }
 
 export function computeModels(ctx, inventoryChanged = () => {}) {
@@ -112,7 +158,7 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
   }
   function card(row) {
     const actions = group();
-    const control = (action, kind = '') => button(labels[action], null, () => confirm(row, action), 'small ' + kind);
+    const control = (action, kind = '') => button(labels[action], null, () => powerDialog(row, action, { signal, done: refresh }), 'small ' + kind);
     if (row.status !== 'deleting') {
       if (row.status === 'ready' || (row.status === 'stopped' && row.task !== 'speech')) actions.append(
         el('a', { class: 'btn small primary', href: '#instances/' + idPath(row.id) + (row.task === 'speech' ? '/transcribe' : '/chat') },
@@ -134,31 +180,6 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
       row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' },
         'VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,
       actions);
-  }
-  function confirm(row, action) {
-    const deleting = action === 'delete';
-    const input = el('input', { required: true, autocomplete: 'off' });
-    const go = el('button', { type: 'submit', class: 'btn ' + (deleting ? 'danger' : 'primary'), disabled: deleting }, labels[action]);
-    input.oninput = () => { go.disabled = input.value !== row.name; };
-    const form = el('form', { class: 'stack' },
-      el('p', {}, row.project, ' · ', row.zone, ' · ', row.machine),
-      el('p', {}, deleting ? 'VM, disk boot, aturan IAP khusus, dan koneksi model akan dihapus permanen.'
-        : action === 'stop' ? 'Model berhenti merespons. Biaya penyimpanan disk tetap berjalan.'
-        : 'VM yang berjalan dikenai biaya komputasi, disk, dan jaringan.'),
-      deleting ? field('Ketik ' + row.name + ' untuk menghapus', input) : null, group(go));
-    const modal = dialog(labels[action] + ' · ' + row.name, form);
-    form.onsubmit = async event => {
-      event.preventDefault();
-      if (go.disabled || (deleting && input.value !== row.name)) return;
-      go.disabled = input.disabled = true;
-      try {
-        await api(route + '/' + idPath(row.id) + '/' + action,
-          { method: 'POST', body: { confirm: true, name: row.name }, signal });
-        modal.close();
-        await refresh();
-      } catch (err) { if (!signal.aborted) notify(err.message, true); }
-      finally { go.disabled = input.disabled = false; }
-    };
   }
   function open() {
     const { project, account, models, regions } = catalog;
@@ -363,12 +384,7 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
         const label = pricing === 'local' ? 'Estimasi lokal · Harga GCP belum tersedia' :
           project ? 'Harga publik Google Cloud · ' + new Date(check.checked_at * 1000).toLocaleTimeString('id-ID') :
           'Simulasi tarif lokal · Harga GCP dan kuota tersedia di Cloud Shell';
-        result.append(
-          el(pricing === 'local' ? 'strong' : 'small', {}, label),
-          el('div', { class: 'vm-prices' }, [['Jam', cost.hourly, 3], ['24 jam', cost.hourly * 24, 2], ['730 jam', cost.hourly * 730, 2]]
-            .map(([unit, value, digits]) => el('div', {}, el('small', {}, unit), el('strong', {}, 'US$' + value.toFixed(digits))))),
-          el('small', {}, 'Perkiraan termasuk mesin, IPv4 dan disk. Disk saat mati ≈ US$' + cost.diskMonth.toFixed(2) +
-            '/bulan. Di luar transfer data, diskon dan pajak.'));
+        result.append(...costDetails(cost, label, pricing === 'local'));
       }
       if (!project) return result;
       const error = message => result.append(el('p', { class: 'inline-error' }, message));
@@ -383,13 +399,8 @@ export function computeModels(ctx, inventoryChanged = () => {}) {
       }
       if (check.quota_error) error('Kuota GPU belum terverifikasi. ' + check.quota_error);
       if (current.gpu && check.quota) {
-        const { regional, global, remaining } = check.quota;
-        const line = q => q.remaining + ' tersisa dari ' + q.limit + ' · ' + q.usage + ' terpakai';
-        result.append(el('div', { class: 'vm-quota' },
-          el('strong', {}, 'Kuota ' + current.gpu + ' · ' + remaining + ' tersedia'),
-          el('small', {}, region.value + ' · ' + line(regional)),
-          el('small', {}, 'Semua region · ' + line(global))));
-        if (remaining < 1) error(quotaWarning(check.quota));
+        result.append(quotaDetails(current.gpu, region.value, check.quota));
+        if (check.quota.remaining < 1) error(quotaWarning(check.quota));
         else result.append(el('small', {}, 'Kuota cukup untuk 1 GPU. Kapasitas zona dapat berubah.'));
       }
       const actions = group(button('Periksa lagi', 'refresh', () => checkCloud(), 'small'));

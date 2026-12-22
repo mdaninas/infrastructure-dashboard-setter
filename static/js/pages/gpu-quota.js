@@ -35,7 +35,7 @@ export function quotaReason({ model, task, vram, machine, gpu, region }, limits)
   const requested = [];
   if (limits.global) requested.push('batas GPU global menjadi ' + limits.global);
   if (limits.regional) requested.push('batas ' + gpu + ' di ' + region + ' menjadi ' + limits.regional);
-  return 'Saya akan menjalankan model ' + model + workload + ' pada VM ' + machine + ' di ' + region +
+  return 'Saya akan menjalankan ' + (model ? 'model ' + model + workload : 'workload GPU') + ' pada VM ' + machine + ' di ' + region +
     ' dengan satu GPU ' + gpu + '.' + memory +
     (requested.length ? ' Mohon naikkan ' + requested.join(' dan ') + '.' : '');
 }

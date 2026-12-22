@@ -133,7 +133,7 @@ async fn prices(
         get(IPV4, "h")
     )?;
     Ok(
-        json!({"compute": core * choice.cpu as f64 + ram * choice.ram as f64,
+        json!({"compute": core * choice.cores + ram * choice.ram as f64,
         "gpu": gpu, "disk": disk, "ipv4": ip}),
     )
 }
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn every_deployable_machine_has_a_matching_sku_and_quota_type() {
-        for c in vm_plan::preset(vm_plan::PRESETS[0].0).unwrap().options {
+        for c in vm_plan::native() {
             let zone = &c.zones[0];
             let ids = skus(&c.machine, region(zone).unwrap()).unwrap();
             assert_eq!(ids.gpu.is_some(), metric(&c.machine).unwrap().is_some());

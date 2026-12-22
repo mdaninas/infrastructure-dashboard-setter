@@ -15,10 +15,12 @@ import { chatPage, clearChatDrafts, discardChatDraft } from './pages/chat.js';
 import { providerPage, serverPage } from './pages/admin.js';
 import { specsPage } from './pages/specs.js';
 import { instancesPage } from './pages/instances.js';
+import { nativePage } from './pages/native.js';
 
 const root = document.querySelector('#app');
 const nav = [
   ['instances', 'Daftar VM', 'monitor'],
+  ['native', 'Native Infra', 'cube'],
   ['chat', 'Chat', 'chat'],
   ['providers', 'Provider', 'provider'],
   ['specs', 'Cek spek minimum', 'gpu'],
@@ -311,6 +313,7 @@ async function renderPage() {
     else
       await {
         instances: instancesPage,
+        native: nativePage,
         chat: chatPage,
         providers: providerPage,
         specs: specsPage,
@@ -363,8 +366,8 @@ function shell() {
       )
     );
   sidebar.append(
-    navLinks(nav.slice(0, 5).filter(([page]) => page !== 'chat'), 'Ruang kerja'),
-    navLinks(nav.slice(5), 'Konfigurasi')
+    navLinks(nav.slice(0, 6).filter(([page]) => page !== 'chat'), 'Ruang kerja'),
+    navLinks(nav.slice(6), 'Konfigurasi')
   );
   sidebar.addEventListener('click', (event) => {
     const link = event.target.closest('a');

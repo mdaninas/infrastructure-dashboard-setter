@@ -18,9 +18,11 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+pub mod native;
+
 const BASE: &str = "https://compute.googleapis.com/compute/v1/projects";
-const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,status,message,created_at,
-    uid!='' AS provisioned, CASE WHEN status='ready' AND task!='speech' THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
+const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,
+    uid!='' AS provisioned, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
 pub type Tunnels = Mutex<HashMap<String, (Child, u16)>>;
@@ -82,10 +84,24 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
     {
         db.exec("ALTER TABLE vm_models ADD COLUMN projector TEXT", [])?;
     }
+    if db
+        .query_one(
+            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='image'",
+            [],
+        )?
+        .is_none()
+    {
+        db.exec(
+            "ALTER TABLE vm_models ADD COLUMN image TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
     // Older databases registered every ready VM as a chat provider.
     db.exec("DROP TRIGGER IF EXISTS vm_provider", [])?;
-    db.exec("CREATE TRIGGER IF NOT EXISTS vm_chat_provider AFTER UPDATE OF status ON vm_models
-        WHEN NEW.status='ready' AND NEW.task!='speech' BEGIN
+    // Recreated on every start so that existing databases also skip plain VMs.
+    db.exec("DROP TRIGGER IF EXISTS vm_chat_provider", [])?;
+    db.exec("CREATE TRIGGER vm_chat_provider AFTER UPDATE OF status ON vm_models
+        WHEN NEW.status='ready' AND NEW.task NOT IN ('speech','native') BEGIN
         INSERT INTO providers(id,name,base_url,models,enabled,builtin,created_at)
         VALUES('gcp-vm-'||NEW.id,'VM · '||NEW.name,'iap://'||NEW.name||'/v1',NEW.model,1,1,NEW.created_at)
         ON CONFLICT(id) DO UPDATE SET enabled=1 WHERE providers.builtin=1; END", [])?;
@@ -129,7 +145,9 @@ async fn authorize(st: &Shared, row: &Value) -> ApiResult<()> {
 pub async fn list(State(st): State<Shared>) -> Reply {
     let host = identity(&st).await.ok();
     let rows = st.db.query(
-        &format!("{PUBLIC} WHERE project=? AND account=? ORDER BY created_at DESC"),
+        &format!(
+            "{PUBLIC} WHERE project=? AND account=? AND task!='native' ORDER BY created_at DESC"
+        ),
         params![host.as_ref().map(|a| &a.0), host.as_ref().map(|a| &a.1)],
     )?;
     Ok(Json(json!({
@@ -155,6 +173,16 @@ pub struct Create {
     task: Option<String>,
     confirm: bool,
 }
+fn check_names(project: &str, name: &str) -> ApiResult<()> {
+    if !cloud_projects::valid_project(project)
+        || !regex::Regex::new(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+            .unwrap()
+            .is_match(name)
+    {
+        return Err(bad("Project atau nama VM tidak valid."));
+    }
+    Ok(())
+}
 fn validate(input: &Create, plan: &vm_plan::Plan) -> ApiResult<String> {
     if let Some(access) = &plan.access
         && !access.allowed
@@ -164,13 +192,7 @@ fn validate(input: &Create, plan: &vm_plan::Plan) -> ApiResult<String> {
     if !input.confirm {
         return Err(bad("Konfirmasikan pembuatan VM, aktivasi API, dan biaya."));
     }
-    if !cloud_projects::valid_project(&input.project)
-        || !regex::Regex::new(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
-            .unwrap()
-            .is_match(&input.name)
-    {
-        return Err(bad("Project atau nama VM tidak valid."));
-    }
+    check_names(&input.project, &input.name)?;
     if input.revision != plan.revision || input.task.as_deref().is_some_and(|t| t != plan.task) {
         return Err(bad(
             "Revisi atau dukungan model berubah. Baca ulang model untuk memperbarui estimasi.",
@@ -295,6 +317,9 @@ pub async fn chat_target(st: &Shared, id: &str, sending: bool) -> ApiResult<(Str
     if row["task"] == "speech" {
         return Err(bad("VM ini khusus transkripsi suara."));
     }
+    if is_native(&row) {
+        return Err(bad("VM ini tidak menjalankan model."));
+    }
     if sending && row["status"] != "ready" {
         return Err(bad("VM belum siap. Periksa status di Daftar VM."));
     }
@@ -406,7 +431,11 @@ async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
                 &tag,
                 "--network=default",
                 "--direction=INGRESS",
-                "--allow=tcp:11435",
+                if is_native(row) {
+                    "--allow=tcp:22"
+                } else {
+                    "--allow=tcp:11435"
+                },
                 "--source-ranges=35.235.240.0/20",
                 &format!("--target-tags={tag}"),
                 &format!("--description={tag}"),
@@ -417,6 +446,10 @@ async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
     Ok(())
 }
 
+/// A plain VM has no startup script, inference server or chat provider.
+fn is_native(row: &Value) -> bool {
+    row["task"] == "native"
+}
 fn gpu(row: &Value) -> bool {
     !s(row, "machine").starts_with("e2-")
 }
@@ -441,7 +474,59 @@ fn startup(row: &Value) -> String {
         .replace("@KEY@", s(row, "secret"))
         .replace("@IMAGE@", crate::cloud_run::IMAGE)
 }
+fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Vec<String>> {
+    let id = s(row, "id");
+    let mut args = vec![
+        "compute".into(),
+        "instances".into(),
+        "create".into(),
+        s(row, "name").into(),
+        format!("--zone={}", s(row, "zone")),
+        format!("--machine-type={}", s(row, "machine")),
+        "--network=default".into(),
+        "--no-service-account".into(),
+        "--no-scopes".into(),
+        "--boot-disk-type=pd-balanced".into(),
+        "--boot-disk-auto-delete".into(),
+        format!("--boot-disk-size={}GB", row["disk"]),
+        format!("--labels=llmd-vm={id}"),
+        format!("--tags=llmd-{id}"),
+    ];
+    if let Some(file) = startup {
+        args.push("--metadata=enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE".into());
+        args.push(format!(
+            "--metadata-from-file=startup-script={}",
+            file.display()
+        ));
+    } else {
+        args.push("--metadata=block-project-ssh-keys=TRUE".into());
+    }
+    let (project, family) = if is_native(row) {
+        native::image(s(row, "image")).ok_or_else(|| bad("Sistem operasi tidak didukung."))?
+    } else if gpu(row) {
+        ("ubuntu-os-cloud", "ubuntu-2404-lts-amd64")
+    } else {
+        ("debian-cloud", "debian-12")
+    };
+    args.push(format!("--image-project={project}"));
+    args.push(format!("--image-family={family}"));
+    if gpu(row) {
+        args.push("--maintenance-policy=TERMINATE".into());
+        // G2 and A2 machines include a fixed accelerator. N1 requires an attachment.
+        if s(row, "machine").starts_with("n1-") {
+            args.push("--accelerator=type=nvidia-tesla-t4,count=1".into());
+        }
+    }
+    Ok(args)
+}
+async fn create_instance(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<()> {
+    let args = instance_args(row, startup)?;
+    run(row, &args.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
 async fn provision(st: &Shared, row: &Value) -> ApiResult<()> {
+    if is_native(row) {
+        return create_instance(row, None).await;
+    }
     let id = s(row, "id");
     let file = st
         .cfg
@@ -459,44 +544,7 @@ async fn provision(st: &Shared, row: &Value) -> ApiResult<()> {
         .open(&file)
         .and_then(|mut f| f.write_all(startup(row).as_bytes()))
         .map_err(|_| bad("Tidak dapat menyiapkan skrip VM."))?;
-    let zone = format!("--zone={}", s(row, "zone"));
-    let machine = format!("--machine-type={}", s(row, "machine"));
-    let disk = format!("--boot-disk-size={}GB", row["disk"]);
-    let label = format!("--labels=llmd-vm={id}");
-    let tag = format!("--tags=llmd-{id}");
-    let metadata = format!("--metadata-from-file=startup-script={}", file.display());
-    let mut args = vec![
-        "compute",
-        "instances",
-        "create",
-        s(row, "name"),
-        &zone,
-        &machine,
-        "--network=default",
-        "--no-service-account",
-        "--no-scopes",
-        "--boot-disk-type=pd-balanced",
-        "--boot-disk-auto-delete",
-        &disk,
-        &label,
-        &tag,
-        "--metadata=enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE",
-        &metadata,
-    ];
-    if gpu(row) {
-        args.extend([
-            "--image-project=ubuntu-os-cloud",
-            "--image-family=ubuntu-2404-lts-amd64",
-            "--maintenance-policy=TERMINATE",
-        ]);
-        // G2 and A2 machines include a fixed accelerator. N1 requires an attachment.
-        if s(row, "machine").starts_with("n1-") {
-            args.push("--accelerator=type=nvidia-tesla-t4,count=1");
-        }
-    } else {
-        args.extend(["--image-project=debian-cloud", "--image-family=debian-12"]);
-    }
-    let result = run(row, &args).await;
+    let result = create_instance(row, Some(&file)).await;
     let _ = std::fs::remove_file(file);
     result
 }
@@ -697,7 +745,12 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             return Ok(());
         }
     }
-    let inspect = || read(st, format!("{url}?fields=id,status,labels"));
+    let inspect = || {
+        read(
+            st,
+            format!("{url}?fields=id,status,labels,networkInterfaces/accessConfigs/natIP"),
+        )
+    };
     let mut result = inspect().await;
     if action == "create" {
         // Service enablement can take time to propagate to Compute.
@@ -820,7 +873,11 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             row,
             "watch",
             "starting",
-            "Menunggu server inferensi…",
+            if is_native(row) {
+                "Menunggu VM menyala…"
+            } else {
+                "Menunggu server inferensi…"
+            },
             5.0,
         );
     }
@@ -838,6 +895,14 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             "STOPPING" => progress(db, row, "watch", "stopping", state, 5.0),
             _ => progress(db, row, "watch", "creating", state, 5.0),
         };
+    }
+
+    if is_native(row) {
+        let message = vm["networkInterfaces"][0]["accessConfigs"][0]["natIP"]
+            .as_str()
+            .map(|ip| format!("IP publik {ip}"))
+            .unwrap_or_default();
+        return progress(db, row, "watch", "ready", &message, 45.0);
     }
 
     let attrs = read(

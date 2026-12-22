@@ -81,6 +81,10 @@ pub fn router() -> Router<Shared> {
         .route("/api/system", get(snapshot))
         .route("/api/cloud/models", get(crate::cloud_run::list).post(crate::cloud_run::create))
         .route("/api/cloud/vms", get(crate::compute::list).post(crate::compute::create))
+        .route(
+            "/api/cloud/native-vms",
+            get(crate::compute::native::list).post(crate::compute::native::create),
+        )
         .route("/api/cloud/vm-plan", post(crate::vm_plan::plan))
         .route("/api/cloud/vm-gguf", post(crate::vm_plan::gguf::alternative))
         .route("/api/cloud/hf-hub", post(crate::hf_hub::connect).delete(crate::hf_hub::disconnect))

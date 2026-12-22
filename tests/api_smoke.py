@@ -129,6 +129,7 @@ def check_api(api, mock, legacy, password):
     call("/api/providers", status=401)
     call("/api/cloud/models", status=401)
     call("/api/cloud/vms", status=401)
+    call("/api/cloud/native-vms", status=401)
     call("/api/cloud/instances", status=401)
     assert call("/api/auth/status")["enabled"]
     call("/api/auth/login", "POST", {"password": "invalid"}, status=401)
@@ -151,6 +152,15 @@ def check_api(api, mock, legacy, password):
     proxied = {"Origin": "https://8080-cs-preview.cloudshell.dev", "Sec-Fetch-Site": "same-origin"}
     vm_catalog = call("/api/cloud/vms")
     assert not vm_catalog["deployments"] and len(vm_catalog["models"]) >= 4
+    native = call("/api/cloud/native-vms")
+    assert not native["deployments"] and any(o["machine"] == "e2-micro" for o in native["options"])
+    native_vm = {"project": "smoke-test", "name": "plain-vm", "zone": "asia-southeast2-a", "machine": "e2-micro",
+                 "disk": 10, "image": native["images"][0]["id"], "confirm": True}
+    offline = call("/api/cloud/native-vms", "POST", native_vm, status=400, headers=proxied)
+    assert "Cloud Shell" in offline["error"]
+    for change in ({"machine": "unknown"}, {"image": "unknown"}, {"disk": 9}, {"name": "--flags"}):
+        invalid = call("/api/cloud/native-vms", "POST", {**native_vm, **change}, status=400, headers=proxied)
+        assert invalid["error"] != offline["error"], change
     plan = call("/api/cloud/vm-plan", "POST", {"model": vm_catalog["models"][0]["id"]}, headers=proxied)
     assert plan["format"] == "GGUF" and any(o["gpu"] == "NVIDIA T4" for o in plan["options"])
     alt = call("/api/cloud/vm-gguf", "POST", {"model": vm_catalog["models"][0]["id"]}, headers=proxied)
@@ -187,7 +197,8 @@ def check_api(api, mock, legacy, password):
                        (quota + "enable", {"project": gpu["project"], "confirm": False}),
                        (quota + "request", {**increase, "scope": "global", "confirm": False}),
                        (quota + "request-both", {**both, "confirm": False}),
-                       ("/api/cloud/vm-check/enable", vm_request), ("/api/cloud/vms", vm_request)]:
+                       ("/api/cloud/vm-check/enable", vm_request), ("/api/cloud/vms", vm_request),
+                       ("/api/cloud/native-vms", {**native_vm, "confirm": False})]:
         response = call(path, "POST", body, status=400, headers=proxied)
         assert "Konfirmasikan" in response["error"]
         for site in ("same-site", "cross-site", "none"):

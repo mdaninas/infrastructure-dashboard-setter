@@ -42,6 +42,7 @@ const art = {
   logout: '<path d="M10 3H4v18h6m-1-9h12m-4-4 4 4-4 4"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-12 0v11"/>',
   power: '<path d="M12 2v10M7 5a8 8 0 1 0 10 0"/>',
+  cube: '<path d="m12 2.5 8.5 4.8v9.4L12 21.5l-8.5-4.8V7.3L12 2.5ZM3.8 7.4 12 12l8.2-4.6M12 12v9.3"/>',
   gpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M8 2v3m4-3v3m4-3v3M2 8h3m-3 4h3m-3 4h3m14-8h3m-3 4h3m-3 4h3M8 19v3m4-3v3m4-3v3"/>'
 };
 export function icon(name, size = 18) {
@@ -119,6 +120,18 @@ export async function guarded(fn) {
   } catch (err) {
     if (err.name !== 'AbortError') notify(err.message || String(err), true);
   }
+}
+export async function copyText(text, message) {
+  if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+  else {
+    const temp = el('textarea', { class: 'clipboard', value: text });
+    document.body.append(temp);
+    temp.select();
+    const ok = document.execCommand('copy');
+    temp.remove();
+    if (!ok) throw new Error('Browser tidak dapat menyalin teks.');
+  }
+  notify(message);
 }
 export async function request(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch('/api' + path, {

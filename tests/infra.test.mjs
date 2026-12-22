@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
 import { allowsChatImages, chatContent } from '../static/js/pages/chat.js';
 import { recommend, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime } from '../static/js/pages/compute.js';
+import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
 
@@ -107,6 +108,21 @@ test('local estimates never bypass missing checks, project errors or GPU require
   }
   assert.equal(readyToDeploy(cpu, failed, null, 'Safetensors'), false);
   assert.equal(readyToDeploy({ ...cpu, gpu: 'NVIDIA T4' }, { ...failed, quota: { remaining: 1 } }, null, 'GGUF'), false);
+});
+test('plain CPU VMs can use local rates while GPUs still need verified prices and quota', () => {
+  const failed = { rates: null, price_error: '403' };
+  const micro = { machine: 'e2-micro', gpu: '', rate: 0.0113 };
+  assert.equal(vmPricing(micro, failed, 'native'), 'local');
+  assert.ok(readyToDeploy(micro, failed, null, 'native'));
+  assert.equal(readyToDeploy(micro, { error: 'project changed' }, null, 'native'), false);
+  assert.equal(readyToDeploy({ ...micro, gpu: 'NVIDIA T4' }, { ...failed, quota: { remaining: 1 } }, null, 'native'), false);
+});
+test('plain VMs connect over SSH through IAP and quota requests do not mention a model', () => {
+  assert.equal(sshCommand({ name: 'web', project: 'demo-project', zone: 'asia-southeast2-a' }),
+    'gcloud compute ssh web --project=demo-project --zone=asia-southeast2-a --tunnel-through-iap');
+  const text = quotaReason({ machine: 'g2-standard-4', gpu: 'NVIDIA L4', region: 'us-central1' }, { global: 1 });
+  assert.match(text, /workload GPU pada VM g2-standard-4/);
+  assert.doesNotMatch(text, /model|undefined/);
 });
 test('cloud prices replace every local rate and GPU checks fail closed', () => {
   const machine = { gpu: 'NVIDIA L4', rate: 99 };
