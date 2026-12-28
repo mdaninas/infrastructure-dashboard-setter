@@ -26,12 +26,13 @@ pub(super) fn image(id: &str) -> Option<(&'static str, &'static str)> {
 
 pub async fn list(State(st): State<Shared>) -> Reply {
     let host = identity(&st).await.ok();
-    let rows = st.db.query(
+    let mut rows = st.db.query(
         &format!(
             "{PUBLIC} WHERE project=? AND account=? AND task='native' ORDER BY created_at DESC"
         ),
         params![host.as_ref().map(|a| &a.0), host.as_ref().map(|a| &a.1)],
     )?;
+    offer_zones(&mut rows);
     Ok(Json(json!({
         "project": host.as_ref().map(|a| &a.0), "account": host.as_ref().map(|a| &a.1),
         "deployments": rows, "options": vm_plan::native(),

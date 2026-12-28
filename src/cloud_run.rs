@@ -275,7 +275,7 @@ fn service_body(model: &str, owner: &str, id: &str) -> Value {
         "template":{
             "executionEnvironment":"EXECUTION_ENVIRONMENT_GEN2",
             "scaling":{"minInstanceCount":0,"maxInstanceCount":1},
-            "maxInstanceRequestConcurrency":1,"timeout":"600s",
+            "maxInstanceRequestConcurrency":1,"timeout":"3600s",
             "containers":[{
                 "image":IMAGE,"command":["/bin/sh"],"args":["-c", BOOT],
                 "env":[{"name":"MODEL_ID","value":model},{"name":"OLLAMA_CONTEXT_LENGTH","value":"2048"},

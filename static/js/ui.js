@@ -120,6 +120,11 @@ export const heading = (text, description, ...actions) =>
   );
 export const empty = (message) => el('p', { class: 'empty' }, message);
 export const idPath = (id) => encodeURIComponent(id);
+// Resolves early when the page closes.
+export const pause = (ms, signal) => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  signal?.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+});
 export function notify(message, error = false) {
   const note = el(
     'div',
@@ -166,6 +171,7 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
     try {
       error = JSON.parse(raw).error;
     } catch {}
+    if (!error && res.status === 413) error = 'Data yang dikirim terlalu besar. Kurangi ukuran atau jumlah gambar.';
     // A proxy such as Cloud Shell Web Preview answers with a page when the dashboard is down.
     if (!error && /^\s*</.test(raw))
       error = 'Dashboard tidak merespons. Pastikan server-nya masih berjalan, lalu muat ulang halaman ini.';

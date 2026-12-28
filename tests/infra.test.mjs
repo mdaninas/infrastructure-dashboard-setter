@@ -5,6 +5,9 @@ import { allowsChatImages, chatContent, chatLock, nearlyFull } from '../static/j
 import { apiExamples, contextOf, idleText, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { restoreBody, restoreSummary } from '../static/js/pages/backup.js';
+import { fitMessages, fitSize } from '../static/js/images.js';
+import { releaseText } from '../static/js/pages/release.js';
+import { zoneChoices } from '../static/js/pages/compute.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { ceiling, newest, rate, segments } from '../static/js/chart.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
@@ -327,4 +330,27 @@ test('a restore sends the password with the file and reports what changed', asyn
   assert.equal(restoreSummary({ ...none, conversations: 1200, vms: 2 }), 'Dipulihkan: 1.200 percakapan, 2 VM.');
   assert.equal(restoreSummary({ ...none, kept: 3 }), 'Tidak ada data baru di cadangan ini. 3 data sudah ada dan tidak diubah.');
   assert.match(restoreSummary({ ...none, invalid: 1 }), /1 data dilewati/);
+});
+test('large photos are reduced and an oversized chat is refused before sending', async () => {
+  assert.deepEqual(fitSize(4000, 3000), [1600, 1200]);
+  assert.deepEqual(fitSize(3000, 6000), [800, 1600]);
+  assert.deepEqual(fitSize(640, 480), [640, 480]);
+  const photo = size => ({ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(size) } }] });
+  const url = message => message.content[0].image_url.url;
+  const messages = [{ role: 'user', content: 'hi' }, photo(400), photo(2 ** 21)];
+  const small = url(messages[1]);
+  await fitMessages(messages, async blob => { assert.equal(blob.type, 'image/png'); return 'reduced'; });
+  assert.equal(url(messages[1]), small);
+  assert.equal(url(messages[2]), 'reduced');
+  const broken = Array.from({ length: 4 }, () => photo(8 * 2 ** 20));
+  await assert.rejects(fitMessages(broken, async () => { throw new Error('unreadable'); }), /terlalu besar/);
+});
+test('a VM without stock lists zones with prices, and a release tells when it is old', () => {
+  const [[id, label]] = zoneChoices({ disk: 50, zones: [{ id: 'asia-southeast1-b', region: 'Singapura', rate: 0.8 }] });
+  assert.equal(id, 'asia-southeast1-b');
+  assert.match(label, /^Singapura · asia-southeast1-b · ≈ US\$0\.8\d\d\/jam$/);
+  assert.match(releaseText({ current: 'vm-1-1', latest: 'vm-2-1', update: true }), /Versi baru vm-2-1/);
+  assert.match(releaseText({ current: 'vm-2-1', latest: 'vm-2-1' }), /versi terbaru/);
+  assert.match(releaseText({ current: 'vm-2-1', latest: null }), /belum bisa diperiksa/);
+  assert.match(releaseText({ current: null }), /pengembangan/);
 });

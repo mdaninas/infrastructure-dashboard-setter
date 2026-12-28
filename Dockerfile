@@ -4,6 +4,9 @@ WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
 COPY static/ static/
+# Nama rilis yang ditampilkan di Pengaturan. Kosong untuk build lokal.
+ARG LLMD_RELEASE=""
+ENV LLMD_RELEASE=$LLMD_RELEASE
 # Cache dependensi antar-pembaruan. Kompilasi ulang aset rust-embed setiap kali
 # layer source berubah, termasuk ketika git pull hanya memperbarui static/.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \

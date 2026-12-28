@@ -2,6 +2,7 @@
 
 use axum::{
     Json, Router,
+    extract::DefaultBodyLimit,
     http::StatusCode,
     response::{
         IntoResponse, Response,
@@ -153,7 +154,8 @@ async fn main() {
             get(|| async { Json(ACTIVE.load(Ordering::SeqCst)) }),
         )
         .route("/v1/models", get(models))
-        .route("/v1/chat/completions", post(chat));
+        .route("/v1/chat/completions", post(chat))
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024));
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("gagal membuka port mock");

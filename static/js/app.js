@@ -17,6 +17,7 @@ import { instancesPage } from './pages/instances.js';
 import { monitorPage } from './pages/monitor.js';
 import { nativePage } from './pages/native.js';
 import { backupPanel } from './pages/backup.js';
+import { releasePanel } from './pages/release.js';
 import { orb } from './orb.js';
 
 const root = document.querySelector('#app');
@@ -219,7 +220,7 @@ function navigate() {
   main.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
-function settingsPage() {
+function settingsPage(signal) {
   const modes = [
     ['system', 'Sistem', 'monitor'],
     ['light', 'Terang', 'sun'],
@@ -248,6 +249,7 @@ function settingsPage() {
     heading('Pengaturan', 'Atur tampilan dan simpan data dashboard.'),
     panel('Tema', options),
     backupPanel(),
+    releasePanel(signal),
     // In Cloud Shell the page has no navigation entry.
     serverLink.hidden
       ? panel('Server', el('a', { class: 'btn', href: '#server' }, icon('server', 16), 'Lihat status server dashboard'))
@@ -312,7 +314,7 @@ async function renderPage() {
     }
   };
   try {
-    if (page === 'settings') view.replaceChildren(...settingsPage().filter(Boolean));
+    if (page === 'settings') view.replaceChildren(...settingsPage(control.signal).filter(Boolean));
     else
       await {
         instances: instancesPage,
@@ -460,6 +462,13 @@ function shell() {
   vmTimer = setInterval(tick, 30000);
   tick();
   guarded(fetchProviders);
+  const settingsLink = top.querySelector('[data-page=settings]');
+  api('/version').then(({ update }) => {
+    if (!update) return;
+    settingsLink.classList.add('has-update');
+    settingsLink.title = 'Pengaturan · versi baru tersedia';
+    settingsLink.setAttribute('aria-label', settingsLink.title);
+  }).catch(() => {});
   renderPage();
 }
 function login() {

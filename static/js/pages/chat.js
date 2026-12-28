@@ -12,10 +12,12 @@ import {
   download,
   store,
   idPath,
+  pause,
   num
 } from '../ui.js';
 import { modelPicker, stream, applyEvent, formatted, textContent } from '../models.js';
 
+import { fitMessages, imageData } from '../images.js';
 import { dictation, transcriptionPage } from '../speech.js';
 import { orb } from '../orb.js';
 import { contextOf } from './compute.js';
@@ -208,7 +210,10 @@ export async function chatPage(view, ctx) {
     return fixed || picker.value();
   }
   const draftKey = () => ctx.draftPrefix + (doc.id || '');
+  const ownPath = (rest = '') => '/conversations/' + idPath(doc.id) + rest + scope;
   let controller,
+    answering = false, // The server has started an answer and finishes it without this page.
+    stopping = false,
     busy = false,
     attachments = allowImages ? draftImages.get(draftKey()) || [] : [],
     loadingImages = 0;
@@ -257,7 +262,7 @@ export async function chatPage(view, ctx) {
     );
   }
   async function addImages(files) {
-    if (busy || signal.aborted || !allowImages || locked()) return;
+    if (busy || input.readOnly || signal.aborted || !allowImages || locked()) return;
     if (classifyImage && files.length + attachments.length > 1)
       return notify('Gunakan satu gambar per klasifikasi.', true);
     loadingImages++;
@@ -268,13 +273,8 @@ export async function chatPage(view, ctx) {
           notify('Gunakan gambar PNG, JPEG, WebP, atau GIF.', true);
           continue;
         }
-        const data = await new Promise((resolve, reject) => {
-          if (f.size > 20 * 1024 ** 2) return reject(new Error('Gambar terlalu besar. Gunakan gambar di bawah 20 MB.'));
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error('Gagal membaca gambar.'));
-          reader.readAsDataURL(f);
-        });
+        if (f.size > 20 * 1024 ** 2) throw new Error('Gambar terlalu besar. Gunakan gambar di bawah 20 MB.');
+        const data = await imageData(f);
         if (signal.aborted) return;
         if (attachments.reduce((n,a) => n + a.data.length, data.length) > 30 * 1024 ** 2)
           throw new Error('Batas lampiran tercapai. Kurangi ukuran gambar.');
@@ -316,7 +316,7 @@ export async function chatPage(view, ctx) {
   const send = button(
     'Kirim pesan',
     'send',
-    () => (busy ? controller?.abort() : guarded(submit)),
+    () => guarded(busy ? stopAnswer : submit),
     'primary chat-send'
   );
   const status = el('span', { class: 'chat-progress', role: 'status' });
@@ -330,6 +330,7 @@ export async function chatPage(view, ctx) {
     const label = busy ? 'Model sedang merespons…' : loadingImages ? 'Memuat gambar…' : '';
     if (status.textContent !== label) status.textContent = label;
     keyHint.hidden = busy || loadingImages > 0;
+    attach.disabled = busy || loadingImages > 0;
   }
   function resizeInput() {
     input.style.height = 'auto';
@@ -342,7 +343,6 @@ export async function chatPage(view, ctx) {
   });
   function setBusy(value) {
     busy = value;
-    attach.disabled = value;
     voice.button.disabled = value;
     if (picker) {
       picker.provider.disabled = value || !providers.some((p) => p.ready);
@@ -476,7 +476,9 @@ export async function chatPage(view, ctx) {
             () =>
               guarded(async () => {
                 targetModel();
-                doc.messages.pop();
+                const kept = doc.messages.slice(0, -1);
+                await prepare(kept);
+                doc.messages = kept;
                 await generate();
               }),
             'icon-only quiet small'
@@ -503,13 +505,12 @@ export async function chatPage(view, ctx) {
         targetModel();
         const value = edit.value.trim();
         if (!value) return;
-        if (Array.isArray(m.content))
-          m.content = [
-            { type: 'text', text: value },
-            ...m.content.filter((p) => p.type !== 'text')
-          ];
-        else m.content = value;
-        doc.messages.splice(i + 1);
+        const content = Array.isArray(m.content)
+          ? [{ type: 'text', text: value }, ...m.content.filter((p) => p.type !== 'text')]
+          : value;
+        const kept = [...doc.messages.slice(0, i), { ...m, content }];
+        await prepare(kept);
+        doc.messages = kept;
         modal.close();
         await generate();
       });
@@ -537,46 +538,131 @@ export async function chatPage(view, ctx) {
     const message = { role: 'assistant', content: '', reasoning: '', model: target.model };
     controller = new AbortController();
     const local = controller;
-    const abort = () => local.abort();
-    ctx.signal.addEventListener('abort', abort, { once: true });
+    // Leaving the page only stops watching. The server still finishes and saves the answer.
+    const leave = () => local.abort();
+    ctx.signal.addEventListener('abort', leave, { once: true });
+    answering = stopping = false;
+    let finished = false;
     setBusy(true);
     replaceMessages();
-    let raf;
     try {
       await persist();
       if (local.signal.aborted) return;
-      doc.messages.push(message);
-      const row = messageNode(message, doc.messages.length - 1);
-      stage.append(row);
-      stage.scrollTop = stage.scrollHeight;
-      const update = () => {
-        raf = 0;
-        const nearBottom = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
-        row.querySelector('.response')?.replaceWith(formatted(message));
-        if (nearBottom) stage.scrollTop = stage.scrollHeight;
-      };
+      const update = showAnswer(message);
       await stream(
         { ...target, messages: history, params: doc.params, ref_id: doc.id },
         local.signal,
         (ev) => {
           applyEvent(message, ev);
-          if (!raf) raf = requestAnimationFrame(update);
+          finished ||= ev.type === 'done' || ev.type === 'error';
+          if (!answering) {
+            answering = true;
+            if (stopping) guarded(stopAnswer);
+          }
+          update();
         }, scope
       );
     } catch (err) {
+      if (ctx.signal.aborted) return;
+      // The connection can drop while the server still has the answer.
+      if (answering && !finished && (await rejoin())) return;
       if (!doc.messages.includes(message)) doc.messages.push(message);
       message.error = err.name === 'AbortError' ? 'Respons dihentikan.' : err.message;
+      if (doc.id) await save(doc, scope).catch((e) => notify(e.message, true));
     } finally {
-      cancelAnimationFrame(raf);
-      ctx.signal.removeEventListener('abort', abort);
-      const atEnd = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
-      const readingPosition = stage.scrollTop;
-      setBusy(false);
-      drawLock();
-      stage.scrollTop = atEnd ? stage.scrollHeight : readingPosition;
-      if (doc.id) await save(doc, scope);
-      if (!ctx.signal.aborted && !matchMedia('(pointer: coarse)').matches) input.focus({ preventScroll: true });
+      ctx.signal.removeEventListener('abort', leave);
+      settle();
     }
+  }
+  // Nothing may be added to the message while its photos are reduced.
+  async function prepare(messages) {
+    loadingImages++;
+    input.readOnly = true;
+    updateSend();
+    try {
+      await fitMessages(messages);
+    } finally {
+      loadingImages--;
+      input.readOnly = false;
+      updateSend();
+    }
+  }
+  // Adds the answer to the page and returns a function that redraws it as it grows.
+  function showAnswer(message) {
+    doc.messages.push(message);
+    const row = messageNode(message, doc.messages.length - 1);
+    stage.append(row);
+    stage.scrollTop = stage.scrollHeight;
+    let raf;
+    return () => {
+      raf ||= requestAnimationFrame(() => {
+        raf = 0;
+        if (!row.isConnected) return;
+        const nearBottom = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
+        row.querySelector('.response')?.replaceWith(formatted(message));
+        if (nearBottom) stage.scrollTop = stage.scrollHeight;
+      });
+    };
+  }
+  function settle() {
+    if (ctx.signal.aborted) return;
+    const atEnd = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
+    const readingPosition = stage.scrollTop;
+    answering = false;
+    setBusy(false);
+    drawLock();
+    stage.scrollTop = atEnd ? stage.scrollHeight : readingPosition;
+    if (!matchMedia('(pointer: coarse)').matches) input.focus({ preventScroll: true });
+  }
+  async function stopAnswer() {
+    stopping = true;
+    if (answering) await api(ownPath('/stop'), { method: 'POST', body: {} });
+    // Before the first event there may be nothing on the server to stop yet.
+    else if (!doc.id) controller?.abort();
+  }
+  // Follows an answer that this page did not start or lost sight of.
+  async function follow(message) {
+    answering = true;
+    stopping = false;
+    setBusy(true);
+    replaceMessages();
+    const update = showAnswer(message);
+    let failures = 0;
+    while (!ctx.signal.aborted) {
+      await pause(1000, ctx.signal);
+      if (ctx.signal.aborted) return;
+      try {
+        const state = await api(ownPath('/answer'), { signal });
+        if (!state.answering) {
+          const { messages } = await api(ownPath(), { signal });
+          doc.messages = messages;
+          return;
+        }
+        failures = 0;
+        Object.assign(message, state.answering);
+        update();
+      } catch (err) {
+        if (ctx.signal.aborted) return;
+        if (++failures < 10) continue;
+        message.error = err.message + ' Muat ulang halaman untuk melihat jawabannya.';
+        return;
+      }
+    }
+  }
+  // True when the server has the answer or is still writing it.
+  async function rejoin() {
+    for (let i = 0; i < 5 && !ctx.signal.aborted; i++) {
+      try {
+        const latest = await api(ownPath(), { signal });
+        if (!latest.answering && latest.messages.at(-1)?.role !== 'assistant') return false;
+        doc.messages = latest.messages;
+        if (latest.answering) await follow(latest.answering);
+        return true;
+      } catch {
+        await pause(2000, ctx.signal);
+      }
+    }
+    return false;
   }
   async function submit() {
     if (busy) return;
@@ -589,8 +675,10 @@ export async function chatPage(view, ctx) {
       return;
     }
     targetModel();
-    const content = chatContent(text, attachments);
-    doc.messages.push({ role: 'user', content });
+    const next = [...doc.messages, { role: 'user', content: chatContent(text, attachments) }];
+    await prepare(next);
+    if (signal.aborted) return;
+    doc.messages = next;
     if (!doc.id) doc.title = (text || 'Percakapan gambar').slice(0, 70);
     input.value = '';
     resizeInput();
@@ -705,4 +793,9 @@ export async function chatPage(view, ctx) {
   resizeInput();
   drawLock();
   if (doc.messages.length) stage.scrollTop = stage.scrollHeight;
+  if (existing?.answering) {
+    const { answering: message } = existing;
+    delete doc.answering;
+    follow(message).finally(settle);
+  }
 }

@@ -9,9 +9,14 @@
 | **LLM VM** | Deploy and manage models on [Compute Engine](compute-engine-models.md#deploy-a-model-to-compute-engine) and [Cloud Run](cloud-run.md#deploy-to-cloud-run), [estimate model requirements](compute-engine-models.md#estimate-model-requirements), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
 | **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where **Pengaturan** links to it. |
-| **Pengaturan** | Choose the system, light or dark theme, [back up and restore data](#back-up-and-restore-data), and sign out. |
+| **Pengaturan** | Choose the system, light or dark theme, [back up and restore data](#back-up-and-restore-data), [check for a new version](#check-for-a-new-version), and sign out. |
 
 Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**. The message box stays closed until a VM, Cloud Run model, or connected provider can answer.
+
+An answer belongs to the server. You can open another page or close the tab while the model writes, and the finished answer is in the conversation when you return. Only the stop button ends it early. If you stop the dashboard with Ctrl+C, the part written so far is kept.
+
+- An answer can take up to an hour. It ends sooner when the model sends nothing for 10 minutes.
+- Photos are reduced to at most 1,600 pixels on the longest side before they are sent. Photos in older chats are reduced the next time you send a message there. A conversation can hold about 30 MB.
 
 Usage rings on **Server** turn amber at 75% and red at 90%. On phones, the navigation moves to tabs at the bottom, chat history opens from the clock button, and each VM in the inventory appears as a labeled block.
 
@@ -69,6 +74,12 @@ Open **Pengaturan → Cadangan data**. **Cadangkan data** downloads one `.lmv` f
 - VMs appear only for the project and Google account that created them. Do not manage the same VMs from two dashboards at once.
 - Cloud Run models are restored only into a dashboard that has none of its own.
 - A backup can hold up to 256 MB.
+
+## Check for a new version
+
+**Pengaturan → Versi** shows the installed release. When a newer one exists, the settings icon gets a red dot and the panel shows how to update. In Cloud Shell, press Ctrl+C and run `python3 ~/cloudshell.py --update`. On a VM, follow [Update and back up](host-on-vm.md#update-and-back-up). The dashboard never updates itself.
+
+To compare versions, the server asks GitHub for the latest release at most every six hours, while someone uses the dashboard. The request contains no data about you or your project. A build from source shows no version and does not contact GitHub.
 
 ## Stop a VM automatically
 

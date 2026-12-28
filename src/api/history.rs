@@ -102,6 +102,8 @@ pub(super) async fn detail(
     Path(id): Path<String>,
 ) -> Reply {
     let target = scope.target(&st, false).await?;
+    // Read before the row. An answer that ends in between is then in the messages.
+    let answering = st.answers.current(&id);
     let row = st
         .db
         .query_one(
@@ -109,7 +111,42 @@ pub(super) async fn detail(
             params![target.map(|t| t.0), id],
         )?
         .ok_or_else(|| not_found("Percakapan tidak ditemukan"))?;
-    Ok(Json(unpack(row)))
+    let mut row = unpack(row);
+    let last = row["messages"].as_array().and_then(|m| m.last());
+    if !answering.is_null() && last.is_some_and(|m| m["role"] == "user") {
+        row["answering"] = answering;
+    }
+    Ok(Json(row))
+}
+
+async fn check_exists(st: &Shared, scope: &Scope, id: &str) -> ApiResult<()> {
+    let target = scope.target(st, false).await?;
+    st.db
+        .query_one(
+            &format!("SELECT 1 FROM conversations WHERE {FILTER} AND id=?2"),
+            params![target.map(|t| t.0), id],
+        )?
+        .map(|_| ())
+        .ok_or_else(|| not_found("Percakapan tidak ditemukan"))
+}
+
+/// The answer in progress without the rest of the conversation, which can hold images.
+pub(super) async fn answer(
+    State(st): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+) -> Reply {
+    check_exists(&st, &scope, &id).await?;
+    Ok(Json(json!({"answering":st.answers.current(&id)})))
+}
+
+pub(super) async fn stop(
+    State(st): State<Shared>,
+    Query(scope): Query<Scope>,
+    Path(id): Path<String>,
+) -> Reply {
+    check_exists(&st, &scope, &id).await?;
+    Ok(Json(json!({"stopped":st.answers.stop(&id)})))
 }
 
 pub(super) async fn create(
@@ -138,6 +175,9 @@ pub(super) async fn update(
 ) -> Reply {
     let target = scope.target(&st, false).await?;
     bind(&mut body, target.as_ref())?;
+    if body.messages.is_some() && st.answers.is_running(&id) {
+        return Err(crate::answers::busy());
+    }
     let row = st.db.query_one(
         &format!("UPDATE conversations SET title=COALESCE(?3,title),provider_id=COALESCE(?4,provider_id),
          model=COALESCE(?5,model),params=COALESCE(?6,params),messages=COALESCE(?7,messages),
@@ -154,13 +194,14 @@ pub(super) async fn delete(
     Path(id): Path<String>,
 ) -> Reply {
     let target = scope.target(&st, false).await?;
-    deleted(
-        st.db.exec(
-            &format!("DELETE FROM conversations WHERE {FILTER} AND id=?2"),
-            params![target.map(|t| t.0), id],
-        )?,
-        "Percakapan",
-    )
+    let count = st.db.exec(
+        &format!("DELETE FROM conversations WHERE {FILTER} AND id=?2"),
+        params![target.map(|t| t.0), id],
+    )?;
+    if count > 0 {
+        st.answers.stop(&id);
+    }
+    deleted(count, "Percakapan")
 }
 
 #[cfg(test)]

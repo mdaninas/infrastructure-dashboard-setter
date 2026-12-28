@@ -3,7 +3,7 @@
 mod backup;
 mod history;
 
-use crate::{ApiResult, AppError, Shared, auth, bad, db, gcp, not_found, providers, system};
+use crate::{ApiResult, AppError, Shared, answers, auth, bad, db, gcp, not_found, providers, system};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
@@ -22,7 +22,7 @@ use std::{
     convert::Infallible,
     net::{IpAddr, SocketAddr},
 };
-use tokio_stream::wrappers::ReceiverStream;
+use tokio_stream::wrappers::UnboundedReceiverStream;
 
 type Reply = ApiResult<Json<Value>>;
 
@@ -54,6 +54,9 @@ pub fn router() -> Router<Shared> {
                 .put(history::update)
                 .delete(history::delete),
         )
+        .route("/api/conversations/{id}/answer", get(history::answer))
+        .route("/api/conversations/{id}/stop", post(history::stop))
+        .route("/api/version", get(crate::release::status))
         .route("/api/system", get(snapshot))
         .route("/api/backup", post(backup::create))
         .route(
@@ -407,11 +410,14 @@ async fn chat(
 ) -> ApiResult<Response> {
     let target = scope.target(&st, true).await?;
     history::check_binding(target.as_ref(), Some(&body.provider_id), Some(&body.model))?;
+    // Only a saved conversation can keep an answer that nobody is watching.
+    let mut saved = None;
     if let Some(id) = &body.ref_id {
         let row = st.db.query_one("SELECT provider_id FROM conversations WHERE id=?", [id])?;
         if let Some(row) = row {
             let provider = row["provider_id"].as_str().unwrap_or_default();
             history::check_binding(target.as_ref(), Some(provider), None)?;
+            saved = Some(id.clone());
         } else if target.is_some() {
             return Err(not_found("Percakapan VM tidak ditemukan."));
         }
@@ -429,20 +435,32 @@ async fn chat(
         return Err(bad("Pesan memerlukan role dan content"));
     }
     check_params(&body.params)?;
-    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    let ticket = match saved {
+        Some(id) => Some(st.answers.begin(&id, &p.id, &body.model)?),
+        None => None,
+    };
+    let (browser, watching) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
-        providers::stream_chat(
-            &st,
-            &p,
-            &body.model,
-            &Value::Array(body.messages),
-            &body.params,
-            &tx,
-        )
-        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+        let messages = Value::Array(body.messages);
+        let model = providers::stream_chat(&st, &p, &body.model, &messages, &body.params, tx);
+        let watch = async {
+            if let Some(ticket) = ticket {
+                return answers::follow(ticket, &st.db, rx, &browser).await;
+            }
+            while let Some(event) = tokio::select! {
+                _ = browser.closed() => None,
+                event = rx.recv() => event,
+            } {
+                let _ = browser.send(event);
+            }
+            // Cancels the request to the model.
+            drop(rx);
+        };
+        tokio::join!(model, watch);
     });
-    let events =
-        ReceiverStream::new(rx).map(|v| Ok::<_, Infallible>(Event::default().data(v.to_string())));
+    let events = UnboundedReceiverStream::new(watching)
+        .map(|v| Ok::<_, Infallible>(Event::default().data(v.to_string())));
     Ok(Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response())

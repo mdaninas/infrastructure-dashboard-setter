@@ -3,7 +3,7 @@ use crate::hf_hub;
 use crate::{ApiResult, Shared, bad};
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub mod gguf;
 
@@ -231,6 +231,18 @@ pub fn native() -> Vec<Choice> {
         option.disk = if option.vram > 0 { 50 } else { 20 };
     }
     options
+}
+
+/// Every zone that offers a machine, nearest region first, with its hourly rate.
+pub fn zones(machine: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    for choice in native().into_iter().filter(|c| c.machine == machine) {
+        for zone in choice.zones {
+            let region = REGIONS.iter().find(|r| zone.starts_with(r.0)).map(|r| r.1);
+            found.push(json!({"id":zone,"region":region,"rate":choice.rate}));
+        }
+    }
+    found
 }
 
 // Reuse the server catalog without a minimum model size for price lookups.

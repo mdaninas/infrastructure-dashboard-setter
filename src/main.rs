@@ -1,6 +1,7 @@
 //! LLM Test Dashboard — server Rust (axum) untuk menguji model LLM
 //! (Hugging Face, vLLM, Ollama, OpenAI-compatible) dengan kontrol daya VM GCP.
 
+mod answers;
 mod api;
 mod auth;
 mod cloud_auth;
@@ -14,6 +15,7 @@ mod gcp;
 mod hf_hub;
 mod instances;
 mod providers;
+mod release;
 mod system;
 mod vm_check;
 mod vm_plan;
@@ -48,6 +50,8 @@ pub struct AppState {
     pub oauth: cloud_oauth::OAuthState,
     pub login_fails: Mutex<HashMap<String, VecDeque<Instant>>>,
     pub sys: Mutex<sysinfo::System>,
+    pub answers: Arc<answers::Answers>,
+    pub latest: release::Latest,
 }
 
 pub type Shared = Arc<AppState>;
@@ -165,6 +169,8 @@ async fn main() {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(cfg.request_timeout_s))
+            // Chat replaces the total above with a longer one. A silent server still ends here.
+            .read_timeout(Duration::from_secs(cfg.request_timeout_s))
             .connect_timeout(Duration::from_secs(cfg.connect_timeout_s))
             .user_agent(concat!("llm-dashboard/", env!("CARGO_PKG_VERSION")))
     };
@@ -188,6 +194,8 @@ async fn main() {
         model_http,
         login_fails: Mutex::new(HashMap::new()),
         sys: Mutex::new(sys),
+        answers: Default::default(),
+        latest: Default::default(),
     });
 
     providers::protect_stored_data(&state.db, &state.cfg.secret_key).expect("gagal melindungi kredensial provider");
@@ -218,9 +226,14 @@ async fn main() {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
+    .with_graceful_shutdown({
+        let state = state.clone();
+        async move {
+            let _ = tokio::signal::ctrl_c().await;
+            state.answers.stop_all();
+        }
     })
     .await
     .unwrap();
+    state.answers.finished().await;
 }

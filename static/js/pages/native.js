@@ -59,6 +59,7 @@ export function nativePage(view, ctx) {
     if (row.status === 'ready') actions.append(button('Salin perintah SSH', 'copy',
       () => guarded(() => copyText(sshCommand(row), 'Perintah SSH disalin.')), 'small primary'));
     if (row.status !== 'deleting') {
+      if (row.zones?.length) actions.append(control('move', 'primary'));
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));

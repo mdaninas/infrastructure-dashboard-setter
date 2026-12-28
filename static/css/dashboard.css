@@ -351,6 +351,19 @@ main:focus {
 .settings-page .panel > .btn {
   align-self: center;
 }
+.has-update {
+  position: relative;
+}
+.has-update::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--brand);
+}
 .settings-page .settings-text {
   display: grid;
   gap: 6px;

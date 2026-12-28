@@ -10,7 +10,7 @@ const stages = {
   checking: 'Memeriksa koneksi', deleting: 'Menghapus VM', failed: 'Gagal'
 };
 const steps = ['creating', 'drivers', 'installing', 'authorizing', 'downloading', 'starting', 'ready'];
-export const labels = { start: 'Nyalakan', stop: 'Matikan', delete: 'Hapus VM', retry: 'Coba lagi' };
+export const labels = { start: 'Nyalakan', stop: 'Matikan', delete: 'Hapus VM', retry: 'Coba lagi', move: 'Coba zona lain' };
 const tasks = { chat: 'Chat teks', vision: 'Chat multimodal', speech: 'Transkripsi suara',
   seq2seq: 'Generasi teks', classification: 'Klasifikasi teks', 'image-classification': 'Klasifikasi gambar', embedding: 'Embedding teks' };
 
@@ -201,9 +201,19 @@ export function readyToDeploy(machine, check, access, format) {
     && (!machine.gpu || (!check.quota_error && check.quota?.remaining >= 1));
 }
 
+// Google had no machine left in the first zone. The server lists the others, nearest first.
+export const zoneChoices = row => row.zones.map(({ id, region, rate }) =>
+  [id, region + ' · ' + id + ' · ≈ US$' + vmCost({ rate, zones: [id] }, row.disk).hourly.toFixed(3) + '/jam']);
+
+// Stays in the same region when it can, but not in the zone that just failed.
+const zoneSelect = row => el('select', {}, zoneChoices(row).map(([id, label], i) =>
+  opt(id, label, row.zones.findIndex(z => z.id.slice(0, -2) === row.zone.slice(0, -2)) === i)));
+
 // Start, stop, retry or delete any VM created by this dashboard.
 export function powerDialog(row, action, { signal, done }) {
   const deleting = action === 'delete', native = row.task === 'native';
+  const moving = action === 'move';
+  const zone = moving ? zoneSelect(row) : null;
   const input = el('input', { required: true, autocomplete: 'off' });
   const limit = action === 'start' ? limitSelect(row.max_run) : null;
   // Null for plain VMs and for models deployed before this option.
@@ -216,6 +226,7 @@ export function powerDialog(row, action, { signal, done }) {
         : 'VM, disk boot, aturan IAP khusus, dan koneksi model akan dihapus permanen.')
       : action === 'stop' ? (native ? 'Semua proses di VM berhenti.' : 'Model berhenti merespons.') + ' Biaya penyimpanan disk tetap berjalan.'
       : 'VM yang berjalan dikenai biaya komputasi, disk, dan jaringan.'),
+    zone && field('Zona baru', zone, 'Harga adalah perkiraan per jam dan bisa berbeda antar-region. Stok di tiap zona berubah-ubah.'),
     idle && idleField(idle), limit && limitField(limit),
     deleting ? field('Ketik ' + row.name + ' untuk menghapus', input) : null, group(go));
   const modal = dialog(labels[action] + ' · ' + row.name, form);
@@ -224,9 +235,10 @@ export function powerDialog(row, action, { signal, done }) {
     if (go.disabled || (deleting && input.value !== row.name)) return;
     go.disabled = input.disabled = true;
     try {
-      await api(route + '/' + idPath(row.id) + '/' + action,
+      await api(route + '/' + idPath(row.id) + '/' + (moving ? 'retry' : action),
         { method: 'POST', body: { confirm: true, name: row.name,
-          max_run: limit && Number(limit.value), idle: idle && Number(idle.value) }, signal });
+          max_run: limit && Number(limit.value), idle: idle && Number(idle.value),
+          zone: zone?.value }, signal });
       modal.close();
       await done();
     } catch (err) { if (!signal.aborted) notify(err.message, true); }
@@ -302,6 +314,7 @@ export function computeModels(ctx) {
         el('a', { class: 'btn small primary', href: '#instances/' + idPath(row.id) + (row.task === 'speech' ? '/transcribe' : '/chat') },
           row.task === 'speech' ? 'Transkripsi suara' : row.status === 'ready' ? 'Buka Chat' : 'Riwayat chat'));
       if (row.status === 'ready') actions.append(button('Pakai lewat API', 'provider', () => apiDialog(row, signal), 'small'));
+      if (row.zones?.length) actions.append(control('move', 'primary'));
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));

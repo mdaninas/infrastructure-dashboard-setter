@@ -343,6 +343,40 @@ def check_api(api, mock, legacy, other, folder, password):
         assert time.monotonic() < deadline, "Closing SSE must cancel the upstream request"
         time.sleep(0.1)
 
+    # A saved conversation keeps its answer when the page closes, unless the user stops it.
+    question = [{"role": "user", "content": "test " * 60}]
+    other_chats = [call("/api/conversations", "POST", {"title": "Closed page", "messages": question})["id"] for _ in range(2)]
+    for index, chat_id in enumerate(other_chats):
+        saved_path = "/api/conversations/" + chat_id
+        body = {**chat, "ref_id": chat_id, "messages": question}
+        request = Request(api.root + "/api/chat/stream", data=json.dumps(body).encode(),
+                          headers={"Content-Type": "application/json"})
+        with api.http.open(request, timeout=5) as response:
+            for line in response:
+                if line.startswith(b"data:") and json.loads(line[5:])["type"] == "delta":
+                    break
+        assert call(saved_path)["answering"]["reasoning"]
+        call("/api/chat/stream", "POST", body, status=409)
+        call(saved_path, "PUT", {"messages": question}, status=409)
+        if index:
+            assert call(saved_path + "/stop", "POST")["stopped"]
+        deadline = time.monotonic() + 8
+        while call(saved_path + "/answer")["answering"]:
+            assert time.monotonic() < deadline, "The answer must end without a browser"
+            time.sleep(0.1)
+        saved = call(saved_path)
+        assert "answering" not in saved and len(saved["messages"]) == 2, saved
+        answer = saved["messages"][1]
+        assert ("error" in answer) == bool(index) and (index or answer["content"].endswith("test "))
+        call(saved_path, "DELETE")
+    call("/api/conversations/unknown/stop", "POST", status=404)
+    deadline = time.monotonic() + 5
+    while mock.request("/active"):
+        assert time.monotonic() < deadline, "Stopping must cancel the upstream request"
+        time.sleep(0.1)
+    version = call("/api/version")
+    assert not version["update"] and version["current"] is None
+
     assert "cpu_percent" in call("/api/system")
     vm = call("/api/vm")
     assert vm["on_gce"] and vm["fake"] and vm["status"] == "RUNNING"

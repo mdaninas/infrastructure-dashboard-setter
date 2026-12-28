@@ -185,12 +185,13 @@ async fn authorize(st: &Shared, row: &Value) -> ApiResult<()> {
 
 pub async fn list(State(st): State<Shared>) -> Reply {
     let host = identity(&st).await.ok();
-    let rows = st.db.query(
+    let mut rows = st.db.query(
         &format!(
             "{PUBLIC} WHERE project=? AND account=? AND task!='native' ORDER BY created_at DESC"
         ),
         params![host.as_ref().map(|a| &a.0), host.as_ref().map(|a| &a.1)],
     )?;
+    offer_zones(&mut rows);
     Ok(Json(json!({
         "project": host.as_ref().map(|a| &a.0), "account": host.as_ref().map(|a| &a.1),
         "deployments": rows, "cpus": CPUS,
@@ -410,6 +411,8 @@ pub struct Confirm {
     name: String,
     max_run: Option<u32>,
     idle: Option<u32>,
+    /// Another zone for a VM that was never created.
+    zone: Option<String>,
 }
 fn lookup(db: &db::Db, id: &str) -> ApiResult<Value> {
     db.query_one("SELECT * FROM vm_models WHERE id=?", [id])?
@@ -455,8 +458,22 @@ fn queue_action(db: &db::Db, row: &Value, action: &str, input: Confirm) -> ApiRe
         .idle
         .filter(|_| action == "start" && !row["idle"].is_null());
     check_idle(idle.unwrap_or(0))?;
-    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0,misses=0,max_run=COALESCE(?,max_run),idle=COALESCE(?,idle) WHERE id=? AND rev=? AND status=?",
-        params![action,next,limit,idle,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
+    let zone = input.zone.filter(|_| action == "create");
+    if let Some(zone) = &zone {
+        if row["message"] != NO_STOCK || !s(row, "uid").is_empty() {
+            return Err(bad("Zona hanya bisa diganti kalau VM belum dibuat."));
+        }
+        vm_plan::machine(s(row, "machine"), zone)?;
+        let taken = db.query_one(
+            "SELECT 1 FROM vm_models WHERE project=? AND zone=? AND name=? AND id!=?",
+            params![s(row, "project"), zone, s(row, "name"), s(row, "id")],
+        )?;
+        if taken.is_some() {
+            return Err(bad("Nama VM sudah terdaftar di zona ini."));
+        }
+    }
+    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0,misses=0,max_run=COALESCE(?,max_run),idle=COALESCE(?,idle),zone=COALESCE(?,zone) WHERE id=? AND rev=? AND status=?",
+        params![action,next,limit,idle,zone,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
         return Err(bad("Status VM berubah. Segarkan halaman."));
     }
     Ok(())
@@ -483,6 +500,34 @@ pub async fn api_key(State(st): State<Shared>, Path(id): Path<String>) -> Reply 
     Ok(Json(json!({"key": row["secret"]})))
 }
 
+/// Google has no free machine of this type in the zone. More quota would not help.
+const NO_STOCK: &str = "Google sedang kehabisan mesin ini di zona yang dipilih. Ini bukan masalah kuota. Coba zona lain, atau coba lagi nanti.";
+const NO_STOCK_START: &str = "VM belum menyala karena Google sedang kehabisan mesin ini di zonanya. Coba nyalakan lagi nanti. Disk tetap tersimpan dan ditagih.";
+const DISK_BILLED: &str = "Disk tetap tersimpan dan ditagih.";
+
+fn out_of_stock(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    [
+        "resource_pool_exhausted",
+        "does not have enough resources available",
+        "is currently unavailable in the",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
+}
+
+/// Adds the other zones that offer the machine to a VM that found no stock.
+fn offer_zones(rows: &mut [Value]) {
+    for row in rows {
+        if row["status"] != "failed" || row["provisioned"] != 0 || row["message"] != NO_STOCK {
+            continue;
+        }
+        let mut zones = vm_plan::zones(s(row, "machine"));
+        zones.retain(|zone| zone["id"] != row["zone"]);
+        row["zones"] = json!(zones);
+    }
+}
+
 fn gcloud(row: &Value, args: &[&str]) -> Command {
     let mut cmd = Command::new("gcloud");
     cmd.args(args)
@@ -502,6 +547,9 @@ async fn run(row: &Value, args: &[&str]) -> ApiResult<()> {
         .map_err(|_| bad("gcloud tidak tersedia."))?;
     if !output.status.success() {
         let mut message = String::from_utf8_lossy(&output.stderr).into_owned();
+        if out_of_stock(&message) {
+            return Err(bad(NO_STOCK));
+        }
         if !s(row, "secret").is_empty() {
             message = message.replace(s(row, "secret"), "[redacted]");
         }
@@ -797,7 +845,8 @@ fn local_request(
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(600))
+        // Chat sets its own total. This ends a request when nothing arrives.
+        .read_timeout(Duration::from_secs(600))
         .build()
         .map_err(|_| bad("Klien IAP gagal."))?;
     Ok(http
@@ -927,6 +976,10 @@ fn settle(db: &db::Db, row: &Value, error: &AppError) -> ApiResult<()> {
         ],
     )?;
     Ok(())
+}
+
+fn answering(st: &Shared, id: &str) -> bool {
+    st.answers.uses(&format!("gcp-vm-{id}"))
 }
 
 async fn check_deployment_quota(st: &Shared, row: &Value) -> ApiResult<()> {
@@ -1098,7 +1151,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             row,
             "watch",
             "stopped",
-            "Disk tetap tersimpan dan ditagih.",
+            DISK_BILLED,
             60.0,
         );
     }
@@ -1127,7 +1180,12 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             )
             .await?;
         }
-        run(row, &["compute", "instances", "start", name, &zone]).await?;
+        match run(row, &["compute", "instances", "start", name, &zone]).await {
+            Err(e) if e.1 == NO_STOCK => {
+                return progress(db, row, "watch", "stopped", NO_STOCK_START, 60.0);
+            }
+            result => result?,
+        }
         return progress(
             db,
             row,
@@ -1156,14 +1214,15 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
     if state != "RUNNING" {
         st.tunnels.lock().await.remove(id);
         return match state {
-            "TERMINATED" => progress(
-                db,
-                row,
-                "watch",
-                "stopped",
-                "Disk tetap tersimpan dan ditagih.",
-                60.0,
-            ),
+            "TERMINATED" => {
+                // Keep telling why the last start failed.
+                let message = if row["status"] == "stopped" && row["message"] == NO_STOCK_START {
+                    NO_STOCK_START
+                } else {
+                    DISK_BILLED
+                };
+                progress(db, row, "watch", "stopped", message, 60.0)
+            }
             "STOPPING" => progress(db, row, "watch", "stopping", state, 5.0),
             _ => progress(db, row, "watch", "creating", state, 5.0),
         };
@@ -1264,6 +1323,10 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         "failed-authorizing" => Err(bad(
             "Sinkronisasi Hugging Face belum selesai. Periksa token baca, lalu matikan dan nyalakan VM.",
         )),
+        // An answer in progress proves the connection. A failed check would cut it off.
+        "ready" if answering(st, id) => {
+            progress(db, row, "watch", "ready", "Terhubung melalui IAP.", 45.0)
+        }
         "ready" => {
             let port = forward(st, row).await?;
             let response = local_request(port, row, reqwest::Method::GET, "/models")?
@@ -1358,7 +1421,9 @@ async fn worker(st: Shared) {
                         let st = st.clone();
                         tasks.spawn(async move {
                             if let Err(e) = step(&st, &row).await {
-                                st.tunnels.lock().await.remove(&id);
+                                if !answering(&st, &id) {
+                                    st.tunnels.lock().await.remove(&id);
+                                }
                                 if let Err(e) = settle(&st.db, &row, &e) {
                                     tracing::warn!("VM status: {}", e.1);
                                 }
@@ -1544,6 +1609,7 @@ mod tests {
             confirm: true,
             max_run: None,
             idle: None,
+            zone: None,
         };
         let enabled = || {
             db.query_one(
@@ -1566,7 +1632,8 @@ mod tests {
                     name: "wrong".into(),
                     confirm: true,
                     max_run: None,
-                    idle: None
+                    idle: None,
+                    zone: None,
                 }
             )
             .is_err()
@@ -1641,6 +1708,7 @@ mod tests {
             confirm: true,
             max_run: None,
             idle: None,
+            zone: None,
         };
         queue_action(&db, &stale, "retry", retry).unwrap();
         settle(&db, &stale, &bad("Terlambat.")).unwrap();
@@ -1685,6 +1753,7 @@ mod tests {
             confirm: true,
             max_run: None,
             idle: Some(idle),
+            zone: None,
         };
         let stopped = "UPDATE vm_models SET status='stopped',uid='1' WHERE id=?";
         db.exec(stopped, [&id]).unwrap();
@@ -1856,6 +1925,7 @@ mod tests {
             confirm: true,
             max_run,
             idle: Some(900),
+            zone: None,
         };
         assert!(queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(5))).is_err());
         queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(7200))).unwrap();
@@ -1901,5 +1971,48 @@ mod tests {
             .unwrap();
         assert_eq!(reply, "inference-ok");
         handle.abort();
+    }
+
+    #[test]
+    fn a_vm_without_stock_can_move_to_another_zone() {
+        for text in [
+            "ERROR: The zone 'projects/p/zones/z' does not have enough resources available to fulfill the request.",
+            "code: ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+            "A n1-standard-4 VM instance with 1 nvidia-tesla-t4 accelerator(s) is currently unavailable in the us-central1-a zone.",
+        ] {
+            assert!(out_of_stock(text), "{text}");
+        }
+        assert!(!out_of_stock("Quota 'GPUS_ALL_REGIONS' exceeded. Limit: 0.0 globally."));
+
+        let (db, row) = fixture();
+        let id = s(&row, "id").to_owned();
+        settle(&db, &row, &bad(NO_STOCK)).unwrap();
+        let public = || db.query(&format!("{PUBLIC} WHERE id=?"), [&id]).unwrap();
+        let mut rows = public();
+        offer_zones(&mut rows);
+        let zones = rows[0]["zones"].as_array().unwrap();
+        assert_eq!(zones[0]["id"], "asia-southeast2-b");
+        assert!(zones.iter().all(|z| z["id"] != row["zone"] && z["rate"].as_f64() > Some(0.0)));
+
+        let failed = lookup(&db, &id).unwrap();
+        let retry = |zone: &str| Confirm {
+            confirm: true,
+            name: "llm-test".into(),
+            max_run: None,
+            idle: None,
+            zone: Some(zone.into()),
+        };
+        assert!(queue_action(&db, &failed, "retry", retry("europe-west1-b")).is_err());
+        queue_action(&db, &failed, "retry", retry("us-central1-a")).unwrap();
+        let moved = lookup(&db, &id).unwrap();
+        assert_eq!((s(&moved, "zone"), s(&moved, "status")), ("us-central1-a", "creating"));
+
+        // Other failures can leave a machine behind in the first zone.
+        settle(&db, &moved, &bad("Other error")).unwrap();
+        let mut rows = public();
+        offer_zones(&mut rows);
+        assert!(rows[0]["zones"].is_null());
+        let failed = lookup(&db, &id).unwrap();
+        assert!(queue_action(&db, &failed, "retry", retry("us-central1-b")).is_err());
     }
 }

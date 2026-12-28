@@ -12,7 +12,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr, SocketAddr},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 
@@ -465,6 +465,9 @@ fn err_text(code: u16, raw: &str) -> String {
 }
 
 // ------------------------------------------------------------------ chat
+/// A slow model may write for a long time. The clients end a request much sooner when
+/// nothing arrives.
+const CHAT_LIMIT: Duration = Duration::from_secs(3600);
 const FLOAT_KEYS: [&str; 6] = [
     "temperature",
     "top_p",
@@ -550,8 +553,9 @@ pub async fn stream_chat(
     model: &str,
     messages: &Value,
     params: &Value,
-    tx: &mpsc::Sender<Value>,
+    tx: mpsc::Sender<Value>,
 ) {
+    let tx = &tx;
     let _activity = st.gcp.chat_activity();
     let t0 = Instant::now();
     let mut t_first: Option<Instant> = None;
@@ -583,6 +587,7 @@ pub async fn stream_chat(
                 }
             };
             let resp = request
+                .timeout(CHAT_LIMIT)
                 .json(&body)
                 .send()
                 .await;
