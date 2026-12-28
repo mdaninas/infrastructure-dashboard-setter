@@ -11,7 +11,29 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
-use std::{convert::Infallible, time::Duration};
+use std::{
+    convert::Infallible,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+/// Answers in progress. Tests read it to see that a closed chat stops the model.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct Answer;
+
+impl Answer {
+    fn start() -> Self {
+        ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Answer
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 const MODELS: [&str; 2] = ["mock-chat", "mock-reasoner"];
 
@@ -111,9 +133,13 @@ async fn chat(Json(body): Json<Value>) -> Response {
         events.push(json!({"choices":[], "usage":usage}).to_string());
     }
     events.push("[DONE]".into());
-    let chunks = stream::iter(events).then(|data| async move {
-        tokio::time::sleep(Duration::from_millis(35)).await;
-        Ok::<_, Infallible>(Event::default().data(data))
+    let answer = Answer::start();
+    let chunks = stream::iter(events).then(move |data| {
+        let _running = &answer;
+        async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            Ok::<_, Infallible>(Event::default().data(data))
+        }
     });
     Sse::new(chunks).into_response()
 }
@@ -122,6 +148,10 @@ async fn chat(Json(body): Json<Value>) -> Response {
 async fn main() {
     let addr = std::env::var("MOCK_BIND").unwrap_or_else(|_| "127.0.0.1:8090".into());
     let app = Router::new()
+        .route(
+            "/active",
+            get(|| async { Json(ACTIVE.load(Ordering::SeqCst)) }),
+        )
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat));
     let listener = tokio::net::TcpListener::bind(&addr)

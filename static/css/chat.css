@@ -120,10 +120,6 @@
   font-size: 15px;
   line-height: 1.65;
 }
-.chat-transcript .message-metrics {
-  width: fit-content;
-  max-width: 100%;
-}
 
 .chat-welcome {
   display: grid;

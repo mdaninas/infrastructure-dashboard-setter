@@ -556,7 +556,7 @@ export async function chatPage(view, ctx) {
         if (nearBottom) stage.scrollTop = stage.scrollHeight;
       };
       await stream(
-        { ...target, messages: history, params: doc.params, mode: 'chat', ref_id: doc.id },
+        { ...target, messages: history, params: doc.params, ref_id: doc.id },
         local.signal,
         (ev) => {
           applyEvent(message, ev);

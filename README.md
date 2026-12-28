@@ -39,7 +39,7 @@ Run the dashboard inside your [Cloud Shell](https://console.cloud.google.com/clo
 | Start again without downloading | `python3 ~/cloudshell.py` |
 | Update to the latest release | `python3 ~/cloudshell.py --update` |
 
-The dashboard goes offline when the Cloud Shell session ends, but your data stays in your home directory. See [passwords, ports, backups and security](docs/cloud-shell.md).
+The dashboard goes offline when the Cloud Shell session ends, but your data stays in your home directory. Cloud Shell can delete a home directory that is not used for a long time, so [download a backup](docs/dashboard.md#back-up-and-restore-data) of anything you want to keep. See [passwords, ports and security](docs/cloud-shell.md).
 
 > [!IMPORTANT]
 > VMs and models you deploy are billed to your project and keep running after Cloud Shell closes. Anyone who can sign in to the dashboard can create billable resources with your account.
@@ -69,11 +69,15 @@ You can also set `HF_TOKEN` or `OPENAI_API_KEY` in `.env` and rerun the installe
 
 | Guide | Contents |
 | --- | --- |
-| [Cloud Shell](docs/cloud-shell.md) | Updates, ports, passwords, backups and security |
-| [Use the dashboard](docs/dashboard.md) | Pages, VM list, monitoring and plain VMs |
+| [Cloud Shell](docs/cloud-shell.md) | Updates, ports, passwords and security |
+| [Use the dashboard](docs/dashboard.md) | Pages, VM list, monitoring, backups and plain VMs |
 | [Models on Compute Engine](docs/compute-engine-models.md) | Sizing, deployment, GPU quota, gated models and costs |
 | [Models on Cloud Run](docs/cloud-run.md) | Google Cloud connection, permissions and deployment |
 | [Host on a VM](docs/host-on-vm.md) | VM creation, installation, HTTPS, updates and backups |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and logs |
 | [Local development](docs/development.md) | Docker Compose, Rust, tests and releases |
 | [Infrastructure tools](docs/infrastructure-tools.md) | Static IP, vLLM on a GPU, and remote VM start and stop |
+
+## License
+
+[MIT](LICENSE). The bundled font and JavaScript libraries keep their own licenses, stored next to them in `static/`.

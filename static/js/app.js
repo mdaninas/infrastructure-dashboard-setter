@@ -16,6 +16,7 @@ import { llmPage, providerPage, serverPage } from './pages/admin.js';
 import { instancesPage } from './pages/instances.js';
 import { monitorPage } from './pages/monitor.js';
 import { nativePage } from './pages/native.js';
+import { backupPanel } from './pages/backup.js';
 import { orb } from './orb.js';
 
 const root = document.querySelector('#app');
@@ -244,8 +245,9 @@ function settingsPage() {
   };
   draw();
   return [
-    heading('Pengaturan', 'Atur tampilan dashboard di perangkat ini.'),
+    heading('Pengaturan', 'Atur tampilan dan simpan data dashboard.'),
     panel('Tema', options),
+    backupPanel(),
     // In Cloud Shell the page has no navigation entry.
     serverLink.hidden
       ? panel('Server', el('a', { class: 'btn', href: '#server' }, icon('server', 16), 'Lihat status server dashboard'))

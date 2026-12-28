@@ -159,6 +159,8 @@ CADDY_BIND=0.0.0.0
 COOKIE_SECURE=true
 ```
 
-**Back up the workspace.** From `~/llm-dashboard`, run `sudo docker compose stop app`, copy the entire `llm-dashboard_dashboard-data` volume and the `.env` file to protected storage, then run `sudo docker compose start app`. Keep the database and its secret key together. Backups can contain conversations, tokens, and passwords.
+**Back up your data.** [**Pengaturan → Cadangan data**](dashboard.md#back-up-and-restore-data) downloads chats, providers and VM records as one encrypted file.
+
+**Copy the whole installation.** From `~/llm-dashboard`, run `sudo docker compose stop app`, copy the entire `llm-dashboard_dashboard-data` volume and the `.env` file to protected storage, then run `sudo docker compose start app`. Keep the database and its secret key together. Backups can contain conversations, tokens, and passwords.
 
 > **Avoid `docker compose down -v`.** The `-v` flag deletes the volumes containing dashboard data and Caddy certificates.

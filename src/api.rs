@@ -1,8 +1,7 @@
 //! HTTP API for the embedded dashboard. Authentication is applied in main.
 
-mod evaluations;
+mod backup;
 mod history;
-mod metrics;
 
 use crate::{ApiResult, AppError, Shared, auth, bad, db, gcp, not_found, providers, system};
 use axum::{
@@ -13,7 +12,7 @@ use axum::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
-    routing::{get, patch, post, put},
+    routing::{get, post, put},
 };
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -55,31 +54,12 @@ pub fn router() -> Router<Shared> {
                 .put(history::update)
                 .delete(history::delete),
         )
-        .route("/api/arena/vote", post(metrics::vote))
-        .route(
-            "/api/suites",
-            get(evaluations::suites).post(evaluations::create_suite),
-        )
-        .route(
-            "/api/suites/{id}",
-            get(evaluations::suite)
-                .put(evaluations::update_suite)
-                .delete(evaluations::delete_suite),
-        )
-        .route(
-            "/api/batch",
-            get(evaluations::batches).post(evaluations::start_batch),
-        )
-        .route(
-            "/api/batch/{id}",
-            get(evaluations::batch).delete(evaluations::delete_batch),
-        )
-        .route("/api/batch/{id}/cancel", post(evaluations::cancel_batch))
-        .route("/api/batch/{id}/export.csv", get(evaluations::csv))
-        .route("/api/batch/results/{rid}", patch(evaluations::review))
-        .route("/api/stats", get(metrics::stats))
-        .route("/api/runs", get(metrics::runs).delete(metrics::clear_runs))
         .route("/api/system", get(snapshot))
+        .route("/api/backup", post(backup::create))
+        .route(
+            "/api/backup/restore",
+            post(backup::restore).layer(DefaultBodyLimit::max(backup::LIMIT)),
+        )
         .route("/api/cloud/models", get(crate::cloud_run::list).post(crate::cloud_run::create))
         .route("/api/cloud/vms", get(crate::compute::list).post(crate::compute::create))
         .route(
@@ -288,7 +268,7 @@ fn edit_provider(p: &mut providers::Provider, input: ProviderInput) -> ApiResult
     Ok(())
 }
 
-async fn create_provider(State(st): State<Shared>, Json(mut input): Json<ProviderInput>) -> Reply {
+fn new_provider(mut input: ProviderInput) -> ApiResult<providers::Provider> {
     let id = input.id.take().unwrap_or_else(db::new_id);
     if id.is_empty()
         || id.len() > 100
@@ -314,6 +294,11 @@ async fn create_provider(State(st): State<Shared>, Json(mut input): Json<Provide
         builtin: false,
     };
     edit_provider(&mut p, input)?;
+    Ok(p)
+}
+
+async fn create_provider(State(st): State<Shared>, Json(input): Json<ProviderInput>) -> Reply {
+    let p = new_provider(input)?;
     if let Err(e) = providers::save(&st, &p, true) {
         if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
             return Err(AppError(
@@ -386,7 +371,6 @@ struct Chat {
     messages: Vec<Value>,
     #[serde(default = "empty_object")]
     params: Value,
-    mode: Option<String>,
     ref_id: Option<String>,
 }
 
@@ -445,24 +429,15 @@ async fn chat(
         return Err(bad("Pesan memerlukan role dan content"));
     }
     check_params(&body.params)?;
-    let mode = body.mode.as_deref().unwrap_or("chat");
-    if !matches!(mode, "chat" | "arena") {
-        return Err(bad("Mode chat tidak valid"));
-    }
     let (tx, rx) = tokio::sync::mpsc::channel(32);
     tokio::spawn(async move {
-        let ctx = providers::ChatCtx {
-            mode: body.mode.as_deref().unwrap_or("chat"),
-            ref_id: body.ref_id.as_deref(),
-            tx: Some(&tx),
-        };
         providers::stream_chat(
             &st,
             &p,
             &body.model,
             &Value::Array(body.messages),
             &body.params,
-            ctx,
+            &tx,
         )
         .await;
     });

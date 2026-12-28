@@ -1,6 +1,6 @@
-//! SQLite: percakapan, run (metrik), provider, test suite, arena vote, setting.
+//! SQLite: percakapan, provider, dan setting. Tabel metrik, arena, dan batch dari rilis lama dibiarkan apa adanya.
 
-use rusqlite::{Connection, Params, types::ValueRef};
+use rusqlite::{Connection, Params, types::{Value as SqlValue, ValueRef}};
 use serde_json::{Map, Value};
 use std::{path::Path, sync::Mutex};
 
@@ -43,90 +43,6 @@ CREATE TABLE IF NOT EXISTS conversations (
   created_at REAL,
   updated_at REAL
 );
-
-CREATE TABLE IF NOT EXISTS runs (
-  id TEXT PRIMARY KEY,
-  created_at REAL,
-  provider_id TEXT,
-  provider_name TEXT,
-  model TEXT,
-  mode TEXT,
-  status TEXT,
-  error TEXT,
-  ttft_ms REAL,
-  latency_ms REAL,
-  prompt_tokens INTEGER,
-  completion_tokens INTEGER,
-  tokens_per_sec REAL,
-  usage_estimated INTEGER DEFAULT 0,
-  finish_reason TEXT,
-  params TEXT DEFAULT '{}',
-  ref_id TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at);
-CREATE INDEX IF NOT EXISTS idx_runs_model ON runs(model);
-
-CREATE TABLE IF NOT EXISTS arena_votes (
-  id TEXT PRIMARY KEY,
-  created_at REAL,
-  prompt TEXT,
-  contenders TEXT,
-  winner TEXT
-);
-
-CREATE TABLE IF NOT EXISTS suites (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  description TEXT DEFAULT '',
-  cases TEXT DEFAULT '[]',
-  created_at REAL,
-  updated_at REAL
-);
-
-CREATE TABLE IF NOT EXISTS batch_runs (
-  id TEXT PRIMARY KEY,
-  created_at REAL,
-  finished_at REAL,
-  suite_id TEXT,
-  suite_name TEXT,
-  targets TEXT,
-  params TEXT,
-  status TEXT,
-  total INTEGER,
-  completed INTEGER DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS batch_results (
-  id TEXT PRIMARY KEY,
-  batch_id TEXT,
-  case_index INTEGER,
-  provider_id TEXT,
-  provider_name TEXT,
-  model TEXT,
-  prompt TEXT,
-  expected TEXT,
-  check_type TEXT,
-  output TEXT,
-  reasoning TEXT,
-  passed INTEGER,
-  rating INTEGER,
-  run_id TEXT,
-  ttft_ms REAL,
-  latency_ms REAL,
-  completion_tokens INTEGER,
-  tokens_per_sec REAL,
-  status TEXT,
-  error TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_batch_results_batch ON batch_results(batch_id);
-CREATE TRIGGER IF NOT EXISTS delete_batch_results AFTER DELETE ON batch_runs
-BEGIN
-  DELETE FROM batch_results WHERE batch_id = OLD.id;
-END;
-CREATE TRIGGER IF NOT EXISTS count_batch_result AFTER INSERT ON batch_results
-BEGIN
-  UPDATE batch_runs SET completed = completed + 1 WHERE id = NEW.batch_id;
-END;
 "#;
 
 pub struct Db(Mutex<Connection>);
@@ -195,6 +111,18 @@ impl Db {
         Ok(count)
     }
 
+    /// Everything in `work` is stored together, or nothing is.
+    pub fn transaction<T, E: From<rusqlite::Error>>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut conn = self.0.lock().unwrap();
+        let tx = conn.transaction()?;
+        let result = work(&tx)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
     /// secure_delete clears the main file. Older copies can remain in the write-ahead log.
     pub fn forget_overwritten(&self) {
         truncate_wal(&self.0.lock().unwrap());
@@ -228,6 +156,36 @@ impl Db {
         )?;
         Ok(())
     }
+}
+
+/// What happened to one record of a backup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    Added,
+    Kept,
+    Invalid,
+}
+
+/// Adds a row unless one with the same identity exists. Columns that this release does not
+/// know are ignored, and missing ones get their default.
+pub fn insert_missing(conn: &Connection, table: &str, row: &Value) -> rusqlite::Result<Outcome> {
+    let mut stmt = conn.prepare_cached("SELECT name FROM pragma_table_info(?1)")?;
+    let names: Vec<String> = stmt.query_map([table], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut columns = Vec::new();
+    let mut values = Vec::new();
+    for name in names {
+        values.push(match &row[&name] {
+            Value::String(s) => SqlValue::Text(s.clone()),
+            Value::Number(n) => n.as_i64().map(SqlValue::Integer)
+                .unwrap_or_else(|| SqlValue::Real(n.as_f64().unwrap_or_default())),
+            _ => continue,
+        });
+        columns.push(name);
+    }
+    let marks = vec!["?"; columns.len()].join(",");
+    let sql = format!("INSERT OR IGNORE INTO {table}({}) VALUES({marks})", columns.join(","));
+    let count = conn.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(values))?;
+    Ok(if count > 0 { Outcome::Added } else { Outcome::Kept })
 }
 
 /// Ubah kolom TEXT berisi JSON menjadi nilai JSON asli (untuk respons API).

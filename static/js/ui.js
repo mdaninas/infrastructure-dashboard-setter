@@ -4,9 +4,6 @@ const art = {
   external: '<path d="M13 4h7v7m0-7L10 14M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
   alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3h.01"/>',
   chat: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 2 1.7-6.2A8.5 8.5 0 1 1 21 11.5Z"/><path d="M7.5 10h9M7.5 14h6"/>',
-  arena: '<path d="m3 4 15 15m-4 0 5-5M4 3l4 1-4 4-1-4ZM14 8l5-5 2 1-1 4-3 3M4 15l5 5m-1-4-5 5"/>',
-  batch:
-    '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m7 8 1 1 2-2m2 1h5M7 13h2m3 0h5M7 17h2m3 0h5"/>',
   metrics: '<path d="M3 3v17h18M7 15v-4m5 4V7m5 8v-6"/>',
   provider: '<path d="m13 6 3-3m2 8 3-3M9 6l9 9m-2-2-4 4a4.2 4.2 0 0 1-6-6l4-4M7 17l-4 4"/>',
   server:
@@ -95,10 +92,6 @@ export const field = (label, control, hint) =>
 export const opt = (value, label, selected = false) => el('option', { value, selected }, label);
 export const panel = (title, ...body) =>
   el('section', { class: 'panel' }, el('h2', {}, title), ...body);
-// value is null until loaded; note gives the total or unit beside it.
-export const metric = (label, value, note = '', live = false) =>
-  el('div', { class: 'metric' }, el('span', {}, label),
-    el('strong', { class: live ? 'live' : '' }, value ?? '—', note ? el('small', {}, note) : null));
 export const chips = (...items) =>
   el('ul', { class: 'chips' }, items.filter(Boolean).map((item) => el('li', {}, item)));
 // Ring for a percentage. The number stays as text, so the drawing is decorative.
@@ -162,8 +155,8 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
   const res = await fetch('/api' + path, {
     method,
     signal,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined || body instanceof Blob ? body : JSON.stringify(body)
   });
   if (res.status === 401 && !path.startsWith('/auth/'))
     window.dispatchEvent(new Event('session-ended'));

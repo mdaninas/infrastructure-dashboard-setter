@@ -138,11 +138,15 @@ pub fn protect_stored_data(db: &db::Db, secret: &str) -> crate::ApiResult<()> {
             [sealed(plain_key, "api_key", key)?, sealed(plain_headers, "extra_headers", headers)?, id.clone()],
         )?;
     }
-    db.exec(
-        "UPDATE runs SET params=json_remove(params,'$.system')
-         WHERE json_valid(params) AND json_type(params,'$.system') IS NOT NULL",
-        [],
-    )?;
+    // The metrics log of older releases kept a copy of the system prompt.
+    let log = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'";
+    if db.query_one(log, [])?.is_some() {
+        db.exec(
+            "UPDATE runs SET params=json_remove(params,'$.system')
+             WHERE json_valid(params) AND json_type(params,'$.system') IS NOT NULL",
+            [],
+        )?;
+    }
     if let Err(e) = db.scrub_once() {
         tracing::warn!("Pembersihan database ditunda sampai dashboard dijalankan ulang: {e}");
     }
@@ -534,31 +538,20 @@ pub fn build_body(model: &str, messages: &Value, params: &Value, stream_usage: b
     Value::Object(body)
 }
 
-pub struct ChatCtx<'a> {
-    pub mode: &'a str,
-    pub ref_id: Option<&'a str>,
-    pub tx: Option<&'a mpsc::Sender<Value>>,
+async fn emit(tx: &mpsc::Sender<Value>, ev: Value) -> bool {
+    tx.send(ev).await.is_ok()
 }
 
-async fn emit(tx: Option<&mpsc::Sender<Value>>, ev: Value) -> bool {
-    match tx {
-        Some(t) => t.send(ev).await.is_ok(),
-        None => true,
-    }
-}
-
-/// Streaming chat. Mengirim event `start` / `delta` / `done` / `error` ke `tx`,
-/// mencatat metrik (TTFT, latensi, token/detik) ke tabel `runs`, dan
-/// mengembalikan event terakhir (done/error).
+/// Streaming chat. Mengirim event `start` / `delta` / `done` / `error` ke `tx`.
+/// Event terakhir membawa metrik (TTFT, latensi, token/detik).
 pub async fn stream_chat(
     st: &Shared,
     p: &Provider,
     model: &str,
     messages: &Value,
     params: &Value,
-    ctx: ChatCtx<'_>,
-) -> Value {
-    let run_id = db::new_id();
+    tx: &mpsc::Sender<Value>,
+) {
     let _activity = st.gcp.chat_activity();
     let t0 = Instant::now();
     let mut t_first: Option<Instant> = None;
@@ -573,8 +566,8 @@ pub async fn stream_chat(
     let mut t_last = None;
 
     emit(
-        ctx.tx,
-        json!({"type": "start", "run_id": run_id, "model": model, "provider": p.name}),
+        tx,
+        json!({"type": "start", "model": model, "provider": p.name}),
     )
     .await;
 
@@ -651,7 +644,7 @@ pub async fn stream_chat(
                         content.push_str(&txt);
                         reasoning.push_str(&rsn);
                         if !emit(
-                            ctx.tx,
+                            tx,
                             json!({"type": "delta", "content": txt, "reasoning": rsn}),
                         )
                         .await
@@ -730,7 +723,7 @@ pub async fn stream_chat(
                             content.push_str(txt);
                             reasoning.push_str(rsn);
                             if !emit(
-                                ctx.tx,
+                                tx,
                                 json!({"type": "delta", "content": txt, "reasoning": rsn}),
                             )
                             .await
@@ -754,14 +747,10 @@ pub async fn stream_chat(
             break;
         }
     };
-    if let Some(tx) = ctx.tx {
-        tokio::select! {
-            biased;
-            _ = tx.closed() => status = "aborted",
-            _ = upstream => {}
-        }
-    } else {
-        upstream.await;
+    tokio::select! {
+        biased;
+        _ = tx.closed() => status = "aborted",
+        _ = upstream => {}
     }
 
     // ---- metrik
@@ -784,7 +773,6 @@ pub async fn stream_chat(
     };
     let r1 = |x: f64| (x * 10.0).round() / 10.0;
     let metrics = json!({
-        "run_id": run_id,
         "ttft_ms": ttft_ms.map(r1),
         "latency_ms": r1(latency_ms),
         "prompt_tokens": prompt_tokens,
@@ -794,21 +782,6 @@ pub async fn stream_chat(
         "finish_reason": finish_reason,
         "status": status,
     });
-    // Run history is for metrics. The system prompt stays with its conversation only.
-    let mut params = params.clone();
-    if let Some(o) = params.as_object_mut() {
-        o.remove("system");
-    }
-    let _ = st.db.exec(
-        "INSERT INTO runs (id,created_at,provider_id,provider_name,model,mode,status,error,ttft_ms,latency_ms,\
-         prompt_tokens,completion_tokens,tokens_per_sec,usage_estimated,finish_reason,params,ref_id) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
-        rusqlite::params![
-            run_id, db::now(), p.id, p.name, model, ctx.mode, status, error,
-            metrics["ttft_ms"].as_f64(), metrics["latency_ms"].as_f64(), prompt_tokens, completion_tokens,
-            metrics["tokens_per_sec"].as_f64(), estimated as i64, finish_reason, params.to_string(), ctx.ref_id
-        ],
-    );
     st.gcp.touch();
 
     let final_ev = if status == "error" {
@@ -816,8 +789,7 @@ pub async fn stream_chat(
     } else {
         json!({"type": "done", "metrics": metrics, "content": content, "reasoning": reasoning})
     };
-    emit(ctx.tx, final_ev.clone()).await;
-    final_ev
+    emit(tx, final_ev).await;
 }
 
 #[cfg(test)]
@@ -900,6 +872,8 @@ mod tests {
             [],
         )
         .unwrap();
+        protect_stored_data(&db, "secret").unwrap();
+        db.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,params TEXT)", []).unwrap();
         db.exec(r#"INSERT INTO runs(id,params) VALUES('r','{"system":"private-prompt","top_p":1}')"#, []).unwrap();
         protect_stored_data(&db, "secret").unwrap();
         let first = db.query("SELECT * FROM providers ORDER BY id", []).unwrap();

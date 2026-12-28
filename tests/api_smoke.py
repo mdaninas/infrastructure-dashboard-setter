@@ -7,14 +7,13 @@ then run python tests/api_smoke.py. Supply --dashboard and --mock for other buil
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import csv
 from http.cookiejar import CookieJar
-import io
 import json
 import os
 from pathlib import Path
 import secrets
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -38,16 +37,20 @@ class Client:
     def request(self, path, method="GET", body=None, status=200, headers=None):
         request = Request(self.root + path, method=method, headers=headers or {})
         if body is not None:
-            request.data = json.dumps(body).encode()
-            request.add_header("Content-Type", "application/json")
+            raw = isinstance(body, bytes)
+            request.data = body if raw else json.dumps(body).encode()
+            request.add_header("Content-Type", "application/octet-stream" if raw else "application/json")
         try:
             response = self.http.open(request, timeout=10)
         except HTTPError as error:
             response = error
         with response:
-            raw = response.read().decode("utf-8-sig")
-            assert response.status == status, (method, path, response.status, raw[:800])
+            data = response.read()
             kind = response.headers.get_content_type()
+            if kind == "application/octet-stream" and response.status == status:
+                return data
+            raw = data.decode("utf-8-sig")
+            assert response.status == status, (method, path, response.status, raw[:800])
             if kind == "application/json":
                 return json.loads(raw)
             if kind == "text/event-stream":
@@ -92,16 +95,6 @@ def check_storage(folder, words):
             assert word.encode() not in data, (path.name, word)
 
 
-def wait_batch(client, batch_id):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        row = client.request("/api/batch/" + batch_id)
-        if row["status"] != "running":
-            return row
-        time.sleep(0.1)
-    raise AssertionError(f"Batch {batch_id} timed out")
-
-
 def check_oauth(api):
     origin = {"Origin": api.root}
     config = {
@@ -133,11 +126,49 @@ def check_oauth(api):
     api.request("/api/cloud/projects/smoke-test/enable", "POST", {"confirm": False}, status=400)
 
 
-def check_api(api, mock, legacy, password):
+def check_backup(api, other, folder, conv_path, provider_path):
+    """Move a workspace to a dashboard with another secret key."""
+    # A VM that was being deleted. The deletion must not be repeated from the backup.
+    with sqlite3.connect(folder / "db" / "dashboard.db") as db:
+        db.execute("""INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,uid,status,action,created_at)
+            VALUES('0123456789abcdef','smoke-test','dev@example.com','saved-vm','asia-southeast2-a','e2-standard-2',30,
+            'demo/model','private-vm-key','42','deleting','delete',1)""")
+    db.close()
+    password = "only for this backup"
+    call = api.request
+    call("/api/backup", "POST", {"password": "too short"}, status=400)
+    call("/api/backup", "POST", {"password": password}, status=403, headers={"Origin": "https://other.example"})
+    backup = call("/api/backup", "POST", {"password": password})
+    for private in (b"private-chat-title", b"test-private-key", b"private-vm-key"):
+        assert private not in backup
+
+    restore = lambda secret, file, **extra: other.request(
+        "/api/backup/restore", "POST", json.dumps({"password": secret}).encode() + b"\n" + file, **extra)
+    for secret, file in [("another password", backup), (password, backup[:-1]), (password, b"PK\3\4"), (password, b"")]:
+        assert "error" in restore(secret, file, status=400)
+    restore(password, backup, status=403, headers={"Sec-Fetch-Site": "cross-site"})
+    first = restore(password, backup)
+    assert first["conversations"] == 1 and first["providers"] == 2 and first["vms"] == 1, first
+    assert first["kept"] == first["invalid"] == 0, first
+    again = restore(password, backup)
+    assert again["conversations"] == again["providers"] == again["vms"] == 0 and again["kept"] == 4, again
+    assert other.request(conv_path) == call(conv_path)
+    before, after = [next(p for p in client.request("/api/providers") if provider_path.endswith(p["id"])) for client in (api, other)]
+    assert before == after and after["has_key"]
+    # Outside Cloud Shell the dashboard does not list VMs, so read the record itself.
+    with sqlite3.connect(folder / "other" / "dashboard.db") as db:
+        vm = db.execute("SELECT name,action,status,secret FROM vm_models").fetchall()
+    db.close()
+    assert vm == [("saved-vm", "watch", "checking", "private-vm-key")], vm
+
+
+def check_api(api, mock, legacy, other, folder, password):
     call = api.request
     call("/api/providers", status=401)
     call("/api/cloud/models", status=401)
     call("/api/cloud/vms", status=401)
+    call("/api/backup", "POST", {"password": password}, status=401)
+    call("/api/backup/restore", "POST", b"{}", status=401)
     call("/api/cloud/native-vms", status=401)
     call("/api/cloud/vms/unknown/key", "POST", {}, status=401)
     call("/api/cloud/instances", status=401)
@@ -256,7 +287,7 @@ def check_api(api, mock, legacy, password):
     assert waiting["enabled"] and not waiting["has_key"] and not waiting["ready"]
     rejected = call("/api/chat/stream", "POST", {
         "provider_id": "huggingface", "model": "demo/model", "messages": messages}, status=400)
-    assert "API key" in rejected["error"] and not call("/api/runs")
+    assert "API key" in rejected["error"]
     assert call(hub, "PUT", {"api_key": "hf_smoke_test"})["ready"]
     cleared = call(hub, "PUT", {"api_key": "", "enabled": False})
     assert not cleared["has_key"] and not cleared["ready"]
@@ -293,7 +324,7 @@ def check_api(api, mock, legacy, password):
 
     older = call("/api/providers", "POST", {"name": "Legacy", "base_url": legacy.root + "/v1"})
     old_id = older["id"]
-    legacy_chat = {**chat, "provider_id": old_id, "model": "mock-chat", "mode": "arena"}
+    legacy_chat = {**chat, "provider_id": old_id, "model": "mock-chat"}
     legacy_done = call("/api/chat/stream", "POST", legacy_chat)[-1]
     assert legacy_done["type"] == "done" and legacy_done["metrics"]["usage_estimated"]
     assert not next(p for p in call("/api/providers") if p["id"] == old_id)["use_stream_usage"]
@@ -304,48 +335,14 @@ def check_api(api, mock, legacy, password):
                       headers={"Content-Type": "application/json"})
     with api.http.open(request, timeout=5) as response:
         for line in response:
-            if line.startswith(b"data:") and json.loads(line[5:])["type"] == "start":
+            if line.startswith(b"data:") and json.loads(line[5:])["type"] == "delta":
                 break
+        assert mock.request("/active") == 1
     deadline = time.monotonic() + 5
-    while not any(r["ref_id"] == "interrupted" and r["status"] == "aborted" for r in call("/api/runs")):
-        assert time.monotonic() < deadline, "Closing SSE must cancel and record the upstream run"
+    while mock.request("/active"):
+        assert time.monotonic() < deadline, "Closing SSE must cancel the upstream request"
         time.sleep(0.1)
 
-    targets = [{"provider_id": pid, "model": "mock-reasoner"}, {"provider_id": old_id, "model": "mock-chat"}]
-    call("/api/arena/vote", "POST", {"prompt": "Test", "contenders": targets, "winner": 1})
-    cases = [
-        {"prompt": "17 × 23", "check": "exact", "expected": "391"},
-        {"prompt": '=SUM(2,3),"hi"\nnext', "check": "contains", "expected": "next"},
-    ]
-    sid = call("/api/suites", "POST", {"name": "Smoke suite", "cases": cases})["id"]
-    suite_path = "/api/suites/" + sid
-    assert call(suite_path)["cases"] == cases
-    assert call(suite_path, "PUT", {"description": "edited"})["description"] == "edited"
-    assert sid in [s["id"] for s in call("/api/suites")]
-    batch_spec = {"suite_id": sid, "targets": targets, "concurrency": 2}
-    batch_id = call("/api/batch", "POST", batch_spec)["id"]
-    batch_path = "/api/batch/" + batch_id
-    batch = wait_batch(api, batch_id)
-    assert batch["status"] == "done" and batch["completed"] == batch["total"] == 4
-    assert len(batch["results"]) == 4 and all(row["passed"] for row in batch["results"])
-    result_path = "/api/batch/results/" + batch["results"][0]["id"]
-    call(result_path, "PATCH", {"rating": 10}, status=400)
-    edited = call(result_path, "PATCH", {"rating": 3, "passed": False})
-    assert edited["rating"] == 3 and edited["passed"] is False
-    exported = list(csv.DictReader(io.StringIO(call(batch_path + "/export.csv"))))
-    assert len(exported) == 4 and any(r["prompt"] == "'" + cases[1]["prompt"] for r in exported)
-    assert any(r["rating"] == "3" for r in exported)
-    assert call("/api/batch")[0]["id"] == batch_id
-    cancel_id = call("/api/batch", "POST", {**batch_spec, "concurrency": 1})["id"]
-    assert call("/api/batch/" + cancel_id + "/cancel", "POST")["status"] == "cancelled"
-
-    stats = call("/api/stats?days=7&tz_offset_min=420")
-    assert len(stats["daily"]) == 7 and sum(d["runs"] for d in stats["daily"]) >= 7
-    model = next(m for m in stats["models"] if m["model"] == "mock-reasoner")
-    assert model["runs"] >= 3 and model["total_tokens"] > 0 and model["p95_latency_ms"] >= model["p50_latency_ms"] > 0
-    assert next(r for r in stats["arena"] if r["provider_id"] == old_id)["win_rate"] == 100
-    filtered = call("/api/runs?model=mock-chat&limit=1")
-    assert len(filtered) == 1 and filtered[0]["model"] == "mock-chat"
     assert "cpu_percent" in call("/api/system")
     vm = call("/api/vm")
     assert vm["on_gce"] and vm["fake"] and vm["status"] == "RUNNING"
@@ -356,11 +353,9 @@ def check_api(api, mock, legacy, password):
     assert call("/api/vm/stop", "POST", {"confirm": "STOP"})["fake"]
     assert call("/api/vm")["status"] == "STOPPING"
 
-    for entity in [conv_path, batch_path, "/api/batch/" + cancel_id, suite_path]:
-        call(entity, "DELETE")
-        call(entity, status=404)
-    call(result_path, "PATCH", {"rating": 4}, status=404)
-    assert call("/api/runs", "DELETE")["deleted"] >= 7 and not call("/api/runs")
+    check_backup(api, other, folder, conv_path, path)
+    call(conv_path, "DELETE")
+    call(conv_path, status=404)
     moved = call(path, "PUT", {"base_url": legacy.root + "/v1"})
     assert not moved["has_key"]
     call(path, "DELETE")
@@ -407,14 +402,18 @@ def main():
         mock = launch(stack, folder, args.mock.resolve(), "MOCK_BIND", "/v1/models", MOCK_REJECT_STREAM_OPTIONS="0")
         legacy = launch(stack, folder, args.mock.resolve(), "MOCK_BIND", "/v1/models", MOCK_REJECT_STREAM_OPTIONS="1")
         password = secrets.token_urlsafe(24)
+        shared = dict(CLOUD_SHELL="false", LLM_CLOUDSHELL_PROJECT="", COOKIE_SECURE="0", TRUST_PROXY="0",
+                      GOOGLE_OAUTH_CLIENT_ID="", GOOGLE_OAUTH_CLIENT_SECRET="", GOOGLE_OAUTH_REDIRECT_URI="",
+                      HF_TOKEN="", OPENAI_API_KEY="", OLLAMA_BASE_URL="", VLLM_BASE_URL="", GCP_FAKE="1", GCP_ENABLE_POWER="1")
         api = launch(stack, folder, args.dashboard.resolve(), "BIND", "/api/health", APP_PASSWORD=password,
-                     CLOUD_SHELL="false", LLM_CLOUDSHELL_PROJECT="",
-                     DATA_DIR=str(folder / "db"), SECRET_KEY=secrets.token_hex(32), COOKIE_SECURE="0", TRUST_PROXY="0",
-                     GOOGLE_OAUTH_CLIENT_ID="", GOOGLE_OAUTH_CLIENT_SECRET="", GOOGLE_OAUTH_REDIRECT_URI="",
-                     HF_TOKEN="", OPENAI_API_KEY="", OLLAMA_BASE_URL="", VLLM_BASE_URL="", GCP_FAKE="1", GCP_ENABLE_POWER="1")
-        check_api(api, mock, legacy, password)
+                     DATA_DIR=str(folder / "db"), SECRET_KEY=secrets.token_hex(32), **shared)
+        # Without a password, on a local address.
+        other = launch(stack, folder, args.dashboard.resolve(), "BIND", "/api/health", APP_PASSWORD="",
+                       DATA_DIR=str(folder / "other"), SECRET_KEY=secrets.token_hex(32), **shared)
+        check_api(api, mock, legacy, other, folder, password)
         check_storage(folder / "db", ["test-private-key", "test-private-header", "hf_smoke_test", "private-system-prompt",
                                       "private-chat-title"])
+        check_storage(folder / "other", ["test-private-key", "test-private-header"])
         exposed = subprocess.run([str(args.dashboard.resolve())], cwd=folder, capture_output=True, timeout=15,
                                  env={**os.environ, "BIND": f"0.0.0.0:{free_port()}", "APP_PASSWORD": "",
                                       "DATA_DIR": str(folder / "exposed")})

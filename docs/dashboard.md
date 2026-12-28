@@ -9,7 +9,7 @@
 | **LLM VM** | Deploy and manage models on [Compute Engine](compute-engine-models.md#deploy-a-model-to-compute-engine) and [Cloud Run](cloud-run.md#deploy-to-cloud-run), [estimate model requirements](compute-engine-models.md#estimate-model-requirements), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
 | **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where **Pengaturan** links to it. |
-| **Pengaturan** | Choose the system, light or dark theme, and sign out. |
+| **Pengaturan** | Choose the system, light or dark theme, [back up and restore data](#back-up-and-restore-data), and sign out. |
 
 Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**. The message box stays closed until a VM, Cloud Run model, or connected provider can answer.
 
@@ -53,6 +53,22 @@ The agent sends only memory, disk space and GPU utilization, once per minute, an
 Deleting a VM keeps the service account because other VMs can use it. When no VM needs it, delete `llmd-monitoring` in the console.
 
 The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/custom-metrics/reading-metrics). If the API is off, a Cloud Shell dashboard offers **Aktifkan Cloud Monitoring API** and asks for confirmation. The account needs `compute.instances.get`, `monitoring.timeSeries.list` and `serviceusage.services.use`. Reads are [free for the first 1 million time series per billing account](https://cloud.google.com/products/observability/pricing). Each refresh returns at most 10.
+
+## Back up and restore data
+
+Open **Pengaturan → Cadangan data**. **Cadangkan data** downloads one `.lmv` file, encrypted with a password of at least 12 characters that you choose. Without that password, nobody can open the file, including you. **Pulihkan dari file** loads it into the same dashboard or a new one, for example to move from Cloud Shell to a VM.
+
+| In the file | Not in the file |
+| --- | --- |
+| Chats, including pasted images | The Google sign-in. Connect it again if the dashboard does not run in Cloud Shell |
+| Providers with their API keys and the Hugging Face Hub token | Keys set through environment variables or `.env` |
+| Records of your VMs and Cloud Run models, including each VM's API key | The machines, their disks and downloaded models. They stay in Google Cloud |
+
+- Restoring adds what is missing. It never overwrites or deletes anything, so you can repeat it. A provider that lost its key gets it back if its address is the same.
+- A restored VM is checked in Google Cloud before you can use it. An action that was running when you made the backup, such as a deletion, is not repeated.
+- VMs appear only for the project and Google account that created them. Do not manage the same VMs from two dashboards at once.
+- Cloud Run models are restored only into a dashboard that has none of its own.
+- A backup can hold up to 256 MB.
 
 ## Stop a VM automatically
 

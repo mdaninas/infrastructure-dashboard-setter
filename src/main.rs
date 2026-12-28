@@ -10,7 +10,6 @@ mod cloud_run;
 mod compute;
 mod config;
 mod db;
-mod evals;
 mod gcp;
 mod hf_hub;
 mod instances;
@@ -47,7 +46,6 @@ pub struct AppState {
     pub cloud_auth: cloud_auth::Credentials,
     pub tunnels: compute::Tunnels,
     pub oauth: cloud_oauth::OAuthState,
-    pub batches: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     pub login_fails: Mutex<HashMap<String, VecDeque<Instant>>>,
     pub sys: Mutex<sysinfo::System>,
 }
@@ -188,7 +186,6 @@ async fn main() {
         db,
         http,
         model_http,
-        batches: Mutex::new(HashMap::new()),
         login_fails: Mutex::new(HashMap::new()),
         sys: Mutex::new(sys),
     });
@@ -197,8 +194,6 @@ async fn main() {
     providers::seed_builtin(&state).expect("gagal seed provider");
     cloud_run::init(&state).expect("gagal menyiapkan deployment Cloud Run");
     compute::init(&state).expect("gagal menyiapkan deployment Compute Engine");
-    evals::seed_default_suite(&state).expect("gagal seed test suite");
-    evals::mark_orphans(&state);
 
     if !state.cfg.auth_enabled() {
         tracing::warn!("APP_PASSWORD kosong → dashboard TANPA login. Jangan expose ke internet!");

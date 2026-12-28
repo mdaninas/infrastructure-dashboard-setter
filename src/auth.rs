@@ -135,7 +135,9 @@ pub async fn require_auth(State(st): State<Shared>, req: Request, next: Next) ->
     // VM history and inference use the regular conversation routes with a query scope.
     let scoped_chat = req.uri().query().is_some()
         && (path == "/api/chat/stream" || path.starts_with("/api/conversations"));
-    if path.starts_with("/api/cloud/") || scoped_chat {
+    // A backup holds every key, so it follows the same rules.
+    let sensitive = scoped_chat || path.starts_with("/api/cloud/") || path.starts_with("/api/backup");
+    if sensitive {
         if !cloud_access_enabled(&st) {
             return AppError(StatusCode::FORBIDDEN, "Atur APP_PASSWORD untuk provisioning dari jaringan.".into()).into_response();
         }
@@ -143,9 +145,9 @@ pub async fn require_auth(State(st): State<Shared>, req: Request, next: Next) ->
             return AppError(StatusCode::FORBIDDEN, "Buka provisioning dari dashboard ini.".into()).into_response();
         }
     }
-    let google_flow = scoped_chat || path.starts_with("/api/cloud/") || path == "/oauth/google/callback";
+    let private = sensitive || path == "/oauth/google/callback";
     let mut response = next.run(req).await;
-    if google_flow {
+    if private {
         let headers = response.headers_mut();
         headers.insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
         headers.insert("referrer-policy", axum::http::HeaderValue::from_static("no-referrer"));

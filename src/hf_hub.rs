@@ -37,6 +37,15 @@ fn token(st: &Shared) -> ApiResult<(String, bool)> {
     Ok((key, false))
 }
 
+pub(crate) fn saved_token(st: &Shared) -> Option<String> {
+    let bytes = cloud_oauth::read_secret(st, SECRET).ok()??;
+    String::from_utf8(bytes).ok()
+}
+
+pub(crate) fn save_token(st: &Shared, token: &str) -> ApiResult<()> {
+    cloud_oauth::save_secret(st, SECRET, token.as_bytes().to_vec())
+}
+
 async fn whoami(http: &Client, hub: &str, key: &str) -> ApiResult<String> {
     if !key.starts_with("hf_")
         || !(10..=256).contains(&key.len())
@@ -74,7 +83,7 @@ async fn whoami(http: &Client, hub: &str, key: &str) -> ApiResult<String> {
 pub async fn connect(State(st): State<Shared>, Json(login): Json<Login>) -> ApiResult<Json<Value>> {
     let key = login.token.trim();
     let name = whoami(&st.http, HUB, key).await?;
-    cloud_oauth::save_secret(&st, SECRET, key.as_bytes().to_vec())?;
+    save_token(&st, key)?;
     Ok(Json(json!({"account":name})))
 }
 

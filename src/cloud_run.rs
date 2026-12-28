@@ -146,6 +146,55 @@ fn valid(input: &CreateInput) -> ApiResult<()> {
     }
     Ok(())
 }
+
+/// Google Cloud knows a deployment by the owner label of the dashboard that created it.
+/// A dashboard without deployments takes the owner of the backup.
+pub(crate) fn adopt(conn: &rusqlite::Connection, owner: &Value) -> rusqlite::Result<bool> {
+    let valid = owner.as_str().is_some_and(|o| o.len() == 16 && o.bytes().all(|b| b.is_ascii_hexdigit()));
+    if valid {
+        conn.execute(
+            "UPDATE settings SET value=? WHERE key='cloud_owner' AND NOT EXISTS(SELECT 1 FROM cloud_models)",
+            [owner.to_string()],
+        )?;
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE key='cloud_owner' AND value=?)",
+        [owner.to_string()],
+        |r| r.get(0),
+    )
+}
+
+/// Adds a deployment from a backup. With a uid, the worker checks the service and never
+/// creates it again.
+pub(crate) fn restore(conn: &rusqlite::Connection, mut row: Value) -> rusqlite::Result<db::Outcome> {
+    let field = |key| text(&row, key).to_owned();
+    let input = CreateInput {
+        project: field("project"),
+        region: field("region"),
+        service: field("service"),
+        model: field("model"),
+        confirm: true,
+    };
+    let id = field("id");
+    if valid(&input).is_err()
+        || text(&row, "uid").is_empty()
+        || id.len() != 16
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(db::Outcome::Invalid);
+    }
+    let exists = "SELECT EXISTS(SELECT 1 FROM cloud_models WHERE id=?)";
+    if conn.query_row(exists, [&id], |r| r.get(0))? {
+        return Ok(db::Outcome::Kept);
+    }
+    row["status"] = json!("creating");
+    row["message"] = json!("Memeriksa layanan di Google Cloud.");
+    for key in ["operation", "op_kind", "uri"] {
+        row[key] = json!("");
+    }
+    row["next_check"] = json!(0);
+    db::insert_missing(conn, "cloud_models", &row)
+}
 type Reply = ApiResult<Json<Value>>;
 
 pub async fn list(State(st): State<Shared>) -> Reply {
@@ -583,15 +632,16 @@ async fn sync_and_schedule(
 }
 
 async fn worker(st: Shared) {
-    let Some(owner) = st
-        .db
-        .get_setting("cloud_owner")
-        .and_then(|v| v.as_str().map(str::to_owned))
-    else {
-        tracing::error!("Identitas provisioning Cloud Run tidak tersedia");
-        return;
-    };
     loop {
+        // A restored backup can change the owner.
+        let Some(owner) = st
+            .db
+            .get_setting("cloud_owner")
+            .and_then(|v| v.as_str().map(str::to_owned))
+        else {
+            tracing::error!("Identitas provisioning Cloud Run tidak tersedia");
+            return;
+        };
         let due = st.db.query(
             "SELECT * FROM cloud_models WHERE status IN ('creating','ready','deleting')
             AND next_check<=? ORDER BY next_check",
@@ -754,6 +804,38 @@ mod tests {
         record_remote_error(&db, &lookup(&db, id).unwrap(), &denied).unwrap();
         assert_eq!(lookup(&db, id).unwrap()["status"], "deleting");
         assert!(enqueue(&db, &input).is_err());
+    }
+    #[test]
+    fn a_restored_service_keeps_its_owner_and_is_checked_again() {
+        let (source, row) = fixture();
+        let id = text(&row, "id");
+        source
+            .exec("UPDATE cloud_models SET status='deleting',uid='original',operation='x',uri='https://evil.example' WHERE id=?", [id])
+            .unwrap();
+        let (row, owner) = (lookup(&source, id).unwrap(), source.get_setting("cloud_owner").unwrap());
+        let target = db::Db::open(Path::new(":memory:")).unwrap();
+        init_schema(&target).unwrap();
+        let add = |owner: &Value, row: &Value| {
+            target
+                .transaction(|c| {
+                    assert!(adopt(c, owner)?);
+                    restore(c, row.clone())
+                })
+                .unwrap()
+        };
+        let mut invalid = row.clone();
+        invalid["service"] = json!("../other");
+        assert_eq!(add(&owner, &invalid), db::Outcome::Invalid);
+        assert_eq!(add(&owner, &row), db::Outcome::Added);
+        assert_eq!(add(&owner, &row), db::Outcome::Kept);
+        assert_eq!(target.get_setting("cloud_owner").unwrap(), owner);
+        let restored = lookup(&target, id).unwrap();
+        assert_eq!((text(&restored, "status"), text(&restored, "uid")), ("creating", "original"));
+        assert_eq!((text(&restored, "uri"), text(&restored, "operation")), ("", ""));
+        // A dashboard with its own deployments keeps its owner.
+        let other = json!("0123456789abcdef");
+        assert!(!target.transaction(|c| adopt(c, &other)).unwrap());
+        assert_eq!(target.get_setting("cloud_owner").unwrap(), owner);
     }
     async fn sync_one(db: &db::Db, client: &reqwest::Client, root: &str, id: &str) {
         let row = lookup(db, id).unwrap();

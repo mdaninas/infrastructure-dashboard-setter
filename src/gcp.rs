@@ -313,25 +313,9 @@ pub fn autostop_state(st: &Shared) -> Value {
     s
 }
 
-fn batch_running(st: &Shared) -> bool {
-    st.db
-        .query_one(
-            "SELECT COUNT(*) AS n FROM batch_runs WHERE status='running'",
-            [],
-        )
-        .ok()
-        .flatten()
-        .and_then(|r| r["n"].as_i64())
-        .unwrap_or(0)
-        > 0
-}
-
 pub async fn autostop_loop(st: Shared) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
-        if batch_running(&st) {
-            st.gcp.touch();
-        }
         let s = autostop_settings(&st);
         if s["enabled"].as_bool() == Some(true) && st.cfg.gcp_enable_power {
             let limit = s["idle_minutes"].as_u64().unwrap_or(60).saturating_mul(60);

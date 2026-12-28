@@ -4,6 +4,7 @@ import { insertSpeech, wav } from '../static/js/speech.js';
 import { allowsChatImages, chatContent, chatLock, nearlyFull } from '../static/js/pages/chat.js';
 import { apiExamples, contextOf, idleText, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
+import { restoreBody, restoreSummary } from '../static/js/pages/backup.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { ceiling, newest, rate, segments } from '../static/js/chart.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
@@ -316,4 +317,14 @@ test('API examples target the tunnel and the deployed model', () => {
   assert.equal(chat.tunnel, 'gcloud compute start-iap-tunnel llm-a 11435 --local-host-port=localhost:11435 --zone=us-central1-a --project=demo');
   assert.match(chat.python, /api_key="secret"[\s\S]*model="team\/model"/);
   assert.match(apiExamples({ ...row, task: 'speech' }, 'x').python, /audio\.transcriptions/);
+});
+test('a restore sends the password with the file and reports what changed', async () => {
+  const body = Buffer.from(await restoreBody('kata\n"sandi"', new Blob([new Uint8Array([0, 10, 255])])).arrayBuffer());
+  const end = body.indexOf(10);
+  assert.deepEqual(JSON.parse(body.subarray(0, end)), { password: 'kata\n"sandi"' });
+  assert.deepEqual([...body.subarray(end + 1)], [0, 10, 255]);
+  const none = { conversations: 0, providers: 0, vms: 0, services: 0, kept: 0, invalid: 0 };
+  assert.equal(restoreSummary({ ...none, conversations: 1200, vms: 2 }), 'Dipulihkan: 1.200 percakapan, 2 VM.');
+  assert.equal(restoreSummary({ ...none, kept: 3 }), 'Tidak ada data baru di cadangan ini. 3 data sudah ada dan tidak diubah.');
+  assert.match(restoreSummary({ ...none, invalid: 1 }), /1 data dilewati/);
 });

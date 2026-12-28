@@ -248,6 +248,30 @@ fn check_names(project: &str, name: &str) -> ApiResult<()> {
     }
     Ok(())
 }
+
+/// Adds a VM from a backup. The action that was running then is not repeated. The worker
+/// reads the real state from Google Cloud first.
+pub(crate) fn restore(
+    conn: &rusqlite::Connection,
+    mut row: Value,
+) -> rusqlite::Result<db::Outcome> {
+    let matches = |key, pattern: &str| regex::Regex::new(pattern).unwrap().is_match(s(&row, key));
+    if check_names(s(&row, "project"), s(&row, "name")).is_err()
+        || !matches("id", "^[0-9a-f]{16}$")
+        || !matches("uid", "^[0-9]{1,20}$")
+        || !matches("zone", "^[a-z]+-[a-z]+[0-9]+-[a-z]$")
+    {
+        return Ok(db::Outcome::Invalid);
+    }
+    row["action"] = json!("watch");
+    row["status"] = json!("checking");
+    row["message"] = json!("");
+    for key in ["rev", "next", "stage_since", "misses"] {
+        row[key] = json!(0);
+    }
+    db::insert_missing(conn, "vm_models", &row)
+}
+
 fn validate(input: &Create, plan: &vm_plan::Plan) -> ApiResult<String> {
     if let Some(access) = &plan.access
         && !access.allowed
@@ -1675,6 +1699,56 @@ mod tests {
         assert!(now()["idle"].is_null());
         assert_eq!(context(&now()), 2048);
         assert_eq!(context(&json!({"task":"vision","context":0})), 4096);
+    }
+    #[test]
+    fn a_restored_vm_is_checked_before_anything_else() {
+        let (source, _) = fixture();
+        source
+            .exec(
+                "UPDATE vm_models SET uid='123',action='delete',status='deleting',rev=4,misses=2,idle=1800",
+                [],
+            )
+            .unwrap();
+        let row = source
+            .query_one("SELECT * FROM vm_models", [])
+            .unwrap()
+            .unwrap();
+        let target = db::Db::open(std::path::Path::new(":memory:")).unwrap();
+        schema(&target).unwrap();
+        let add = |row: &Value| target.transaction(|c| restore(c, row.clone())).unwrap();
+        for (key, value) in [
+            ("name", "--zone=x"),
+            ("project", "Not a project"),
+            ("zone", "us-central1-a/../b"),
+            ("id", "../x"),
+            ("uid", ""),
+        ] {
+            let mut invalid = row.clone();
+            invalid[key] = json!(value);
+            assert_eq!(add(&invalid), db::Outcome::Invalid, "{key}");
+        }
+        assert_eq!(add(&row), db::Outcome::Added);
+        assert_eq!(add(&row), db::Outcome::Kept);
+        let restored = lookup(&target, s(&row, "id")).unwrap();
+        // The deletion that was pending must not run on its own.
+        assert_eq!(
+            (&restored["action"], &restored["status"]),
+            (&json!("watch"), &json!("checking"))
+        );
+        assert_eq!(
+            (&restored["rev"], &restored["misses"]),
+            (&json!(0), &json!(0))
+        );
+        for key in ["secret", "uid", "idle", "model", "machine", "created_at"] {
+            assert_eq!(restored[key], row[key], "{key}");
+        }
+        // The chat opens again once the check succeeds.
+        progress(&target, &restored, "watch", "ready", "", 0.0).unwrap();
+        let provider = target
+            .query_one("SELECT id FROM providers WHERE enabled=1", [])
+            .unwrap()
+            .unwrap();
+        assert_eq!(provider["id"], format!("gcp-vm-{}", s(&row, "id")));
     }
     /// Runs the real script with stand-ins for the metadata server and systemd.
     #[cfg(target_os = "linux")]

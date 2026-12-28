@@ -12,7 +12,7 @@ pub(super) struct Conversation {
 }
 
 impl Conversation {
-    fn validate(&self) -> ApiResult<()> {
+    pub(super) fn validate(&self) -> ApiResult<()> {
         if self.title.as_ref().is_some_and(|s| s.trim().is_empty()) {
             return Err(bad("Judul percakapan wajib diisi"));
         }

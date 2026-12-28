@@ -16,8 +16,9 @@
 | Chat shows **Chat belum tersedia** | Deploy a model or connect a provider. A provider marked **Butuh API key** is enabled but has no key. If the page reports that the model server cannot be reached, start the server and select **Periksa lagi**. |
 | A model VM shows **Gagal** after it was ready | The dashboard lost the connection three times in a row. It keeps checking every minute and reopens Chat by itself. If it stays, read the message on the card and check that the VM is running and that your account can [open IAP tunnels](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding). |
 | A model VM turned itself off | It reached the time in **Mati jika tidak dipakai** or **Mati otomatis setelah menyala**. Select **Nyalakan** and pick [longer times](dashboard.md#stop-a-vm-automatically). |
+| A backup does not open | The password is wrong or the file was cut off during download. There is no way to reset a backup password. |
 | The dashboard exits and asks for `APP_PASSWORD` | It listens on a network address without a password. Set `APP_PASSWORD`, or use `BIND=127.0.0.1:8080` for local use. |
-| A provider lost its API key after a restore | Provider credentials are encrypted with the dashboard's secret key. Restore the matching `.secret_key` file or `SECRET_KEY` value, or enter the API key again. |
+| A provider lost its API key after a restore | Provider credentials are encrypted with the dashboard's secret key. Restore the matching `.secret_key` file or `SECRET_KEY` value, restore a [backup file](dashboard.md#back-up-and-restore-data), or enter the API key again. |
 | The model is ready but Chat returns a permission error | Check the calling service account's Cloud Run Invoker role and, for OAuth, the user's token creation role. |
 
 To check the containers and their latest logs, run these commands on the VM.
