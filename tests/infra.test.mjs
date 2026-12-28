@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
-import { allowsChatImages, chatContent, chatLock } from '../static/js/pages/chat.js';
-import { apiExamples, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
+import { allowsChatImages, chatContent, chatLock, nearlyFull } from '../static/js/pages/chat.js';
+import { apiExamples, contextOf, idleText, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { ceiling, newest, rate, segments } from '../static/js/chart.js';
@@ -43,6 +43,17 @@ test('recommend a compatible GPU for larger models with regional and CPU overrid
   const price = vmCost(t4, 60);
   assert.equal(price.hourly, t4.rate + 0.005 + price.diskMonth / 730);
   assert.ok(vmCost(t4, 80).hourly > price.hourly);
+});
+test('a chat warns before the model context is full', () => {
+  const said = (prompt_tokens, completion_tokens) => [{ role: 'user' }, { role: 'assistant', metrics: { prompt_tokens, completion_tokens } }];
+  assert.equal(nearlyFull(said(1500, 200), 2048), 1700);
+  assert.equal(nearlyFull(said(1000, 200), 2048), null);
+  assert.equal(nearlyFull(said(1700, 200), 0), null); // Providers do not report their limit.
+  assert.equal(nearlyFull(said(null, 1900), 2048), null);
+  assert.equal(nearlyFull([], 2048), null);
+  assert.equal(contextOf({ task: 'chat', context: 8192 }), 8192);
+  assert.deepEqual(['chat', 'vision', 'speech'].map(task => contextOf({ task, context: 0 })), [2048, 4096, 0]);
+  assert.deepEqual([0, 1800, 3600, 5400].map(idleText), ['', '30 menit', '1 jam', '90 menit']);
 });
 test('memory fit compares the planned need with the chosen machine and every GPU', () => {
   const l4 = { gpu: 'NVIDIA L4', vram: 24, ram: 32 }, cpu = { gpu: '', vram: 0, ram: 32 };

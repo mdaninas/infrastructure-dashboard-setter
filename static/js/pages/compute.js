@@ -94,6 +94,21 @@ export function limitSelect(selected) {
 export const limitField = select => field('Mati otomatis setelah menyala', select,
   'Google mematikan VM setelah waktu ini, walau dashboard ditutup. Data di disk tetap ada, dan hitungan mulai lagi setiap kali VM dinyalakan.');
 
+const idleTimes = [[0, 'Tidak'], [900, '15 menit'], [1800, '30 menit'], [3600, '1 jam'], [7200, '2 jam'], [14400, '4 jam']];
+
+export function idleText(seconds) {
+  const known = idleTimes.find(([value]) => value && value === seconds);
+  return known ? known[1] : seconds > 0 ? num(seconds / 60) + ' menit' : '';
+}
+
+export const idleSelect = selected => el('select', {}, idleTimes.map(([value, label]) => opt(value, label, value === selected)));
+
+export const idleField = select => field('Mati jika tidak dipakai', select,
+  'VM mati sendiri kalau tidak ada chat atau panggilan API selama waktu ini, walau dashboard ditutup.');
+
+// VMs from before the choice was added hold the shortest context.
+export const contextOf = row => row.context || (row.task === 'vision' ? 4096 : row.task === 'chat' ? 2048 : 0);
+
 // Google counts from the last start. Null while there is no limit or no start time.
 export function stopTime(started, seconds) {
   const start = Date.parse(started);
@@ -191,6 +206,8 @@ export function powerDialog(row, action, { signal, done }) {
   const deleting = action === 'delete', native = row.task === 'native';
   const input = el('input', { required: true, autocomplete: 'off' });
   const limit = action === 'start' ? limitSelect(row.max_run) : null;
+  // Null for plain VMs and for models deployed before this option.
+  const idle = action === 'start' && row.idle != null ? idleSelect(row.idle) : null;
   const go = el('button', { type: 'submit', class: 'btn ' + (deleting ? 'danger' : 'primary'), disabled: deleting }, labels[action]);
   input.oninput = () => { go.disabled = input.value !== row.name; };
   const form = el('form', { class: 'stack' },
@@ -199,7 +216,7 @@ export function powerDialog(row, action, { signal, done }) {
         : 'VM, disk boot, aturan IAP khusus, dan koneksi model akan dihapus permanen.')
       : action === 'stop' ? (native ? 'Semua proses di VM berhenti.' : 'Model berhenti merespons.') + ' Biaya penyimpanan disk tetap berjalan.'
       : 'VM yang berjalan dikenai biaya komputasi, disk, dan jaringan.'),
-    limit && limitField(limit),
+    idle && idleField(idle), limit && limitField(limit),
     deleting ? field('Ketik ' + row.name + ' untuk menghapus', input) : null, group(go));
   const modal = dialog(labels[action] + ' · ' + row.name, form);
   form.onsubmit = async event => {
@@ -208,7 +225,8 @@ export function powerDialog(row, action, { signal, done }) {
     go.disabled = input.disabled = true;
     try {
       await api(route + '/' + idPath(row.id) + '/' + action,
-        { method: 'POST', body: { confirm: true, name: row.name, max_run: limit && Number(limit.value) }, signal });
+        { method: 'POST', body: { confirm: true, name: row.name,
+          max_run: limit && Number(limit.value), idle: idle && Number(idle.value) }, signal });
       modal.close();
       await done();
     } catch (err) { if (!signal.aborted) notify(err.message, true); }
@@ -296,15 +314,17 @@ export function computeModels(ctx) {
         statusPill(row.status, stages[row.status])),
       el('p', { class: 'cloud-model' }, row.model),
       chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB',
-        row.task === 'vision' && 'Teks dan gambar', row.monitoring && 'Ops Agent',
+        row.task === 'vision' && 'Teks dan gambar', contextOf(row) && num(contextOf(row)) + ' token', row.monitoring && 'Ops Agent',
+        row.idle > 0 && 'Mati jika ' + idleText(row.idle) + ' tidak dipakai',
         row.status !== 'stopped' && stopLabel(row.started, row.max_run)),
       step >= 0 && step < steps.length - 1
         ? el('div', { class: 'steps', role: 'progressbar', 'aria-label': stages[row.status],
           'aria-valuemin': 0, 'aria-valuemax': steps.length, 'aria-valuenow': step + 1 },
           steps.map((_, i) => el('span', { class: i < step ? 'done' : i === step ? 'now' : '' }))) : null,
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
-      row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' },
-        'VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,
+      row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' }, row.retrying
+        ? 'Dashboard terus mencoba menyambung dan membuka chat lagi begitu berhasil. VM mungkin masih dikenai biaya.'
+        : 'VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,
       actions);
   }
   function open() {
@@ -323,6 +343,10 @@ export function computeModels(ctx) {
     const alternative = el('section', { class: 'vm-cpu', hidden: true, 'aria-live': 'polite' });
     const hub = el('div', { class: 'vm-hub', hidden: true, 'aria-live': 'polite' });
     const limit = limitSelect(28800);
+    const idle = idleSelect(3600);
+    const context = el('select');
+    const contextField = field('Panjang percakapan', context,
+      'Batas gabungan pesan dan jawaban yang diingat model. 1.000 token kira-kira 1,5 halaman. Makin panjang, makin besar memori yang dibutuhkan.');
     const monitoring = el('input', { type: 'checkbox' });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM dan deploy');
@@ -334,12 +358,13 @@ export function computeModels(ctx) {
       hub,
       el('div', { class: 'form-grid' }, field('Pilihan cepat', preset), field('Akselerasi', mode)),
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Region', region)),
-      plan, alternative, limitField(limit), advanced, agentOption(monitoring),
+      contextField, plan, alternative, idleField(idle), limitField(limit), advanced, agentOption(monitoring),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta firewall khusus IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
     const modal = dialog('Buat VM Compute Engine', form);
     modal.classList.add('vm-dialog');
+    let wanted = 0; // Context the user picked. Zero leaves it to the planner.
     let saving = false, data, current, source, pending, request, check, checking, original;
     function cancel() {
       clearTimeout(pending);
@@ -408,7 +433,8 @@ export function computeModels(ctx) {
     }
     function useCpu(gguf, cpu, cpuZone) {
       original ??= { link: link.value, preset: preset.value, mode: mode.value, region: region.value,
-        machine: current.machine, zone: zone.value, disk: disk.valueAsNumber, repo: data.repo };
+        machine: current.machine, zone: zone.value, disk: disk.valueAsNumber, repo: data.repo, context: wanted };
+      wanted = 0;
       if (data.format !== 'GGUF') {
         preset.value = '';
         link.value = 'https://huggingface.co/' + gguf.repo + '/blob/main/' + gguf.file;
@@ -423,6 +449,7 @@ export function computeModels(ctx) {
       link.value = previous.link;
       preset.value = previous.preset;
       mode.value = previous.mode;
+      wanted = previous.context;
       lookup(0, previous);
     }
 
@@ -450,7 +477,7 @@ export function computeModels(ctx) {
         const price = el('small', {}, 'Memeriksa harga CPU di GCP…');
         status.replaceWith(
           el('p', {}, httpLink('https://huggingface.co/' + gguf.repo, gguf.repo), ' · ', gguf.file),
-          el('p', {}, modelRuntime(gguf), ' · ', gguf.task === 'vision' ? 'Chat multimodal · 4.096 token' : 'Chat teks · 2.048 token'),
+          el('p', {}, modelRuntime(gguf), ' · ', (gguf.task === 'vision' ? 'Chat multimodal · ' : 'Chat teks · ') + num(gguf.context) + ' token'),
           el('small', {}, ggufChatInfo(gguf)),
           el('p', {}, cpu.machine + ' · ' + cpu.cpu + ' vCPU · ' + cpu.ram + ' GiB RAM · ' + cpu.disk + ' GB disk'),
           el('small', {}, cpuZone + ' · Bobot total ≈ ' + gguf.weights.toFixed(2) + ' GiB · RAM minimum ≈ ' + gguf.ram + ' GiB'),
@@ -561,7 +588,7 @@ export function computeModels(ctx) {
           row(fit.unit + ' mesin', num(fit.have) + ' GiB'),
           gpuFits(data).map(g => row(g.gpu + ' · ' + g.vram + ' GiB',
             el('span', { class: g.state === 'Cukup' ? 'success-text' : g.state === 'Kurang' ? 'inline-error' : 'muted' }, g.state)))),
-        el('small', {}, 'Untuk konteks lebih panjang atau beberapa sesi, pakai Cek spek minimum di halaman LLM VM.'));
+        el('small', {}, 'Untuk beberapa sesi sekaligus, pakai Cek spek minimum di halaman LLM VM.'));
       return sizing;
     }
     function display() {
@@ -587,8 +614,8 @@ export function computeModels(ctx) {
         el('p', {}, [tasks[data.task || 'chat'], data.architecture || data.pipeline].filter(Boolean).join(' · ')),
         el('p', {}, data.format + ' · Bobot total ≈ ' + data.weights.toFixed(2) + ' GiB · Kebutuhan ≈ ' +
           (current.gpu ? data.vram + ' GiB VRAM' : data.ram + ' GiB RAM') +
-          (data.task === 'speech' ? ' · Dikte melalui mikrofon' : data.task === 'vision' ? ' · 4.096 token' :
-            runtime === 'Transformers' ? ' · Satu masukan per permintaan' : ' · 2.048 token')),
+          (data.task === 'speech' ? ' · Dikte melalui mikrofon' : data.context ? ' · ' + num(data.context) + ' token' :
+            ' · Satu masukan per permintaan')),
         ...(data.format === 'GGUF' ? [el('p', {}, data.file), el('small', {}, ggufChatInfo(data))] : []),
         renderSizing(fit),
         renderCheck(cost, pricing),
@@ -627,25 +654,33 @@ export function computeModels(ctx) {
       data = current = null;
       advanced.hidden = true;
       region.replaceChildren();
-      region.disabled = mode.disabled = true;
+      region.disabled = mode.disabled = context.disabled = true;
       const next = link.value.trim().replace(/\.gguf\?download=true$/, '.gguf') || preset.value;
-      if (source !== next && !resolved) original = null;
+      if (source !== next && !resolved) {
+        original = null;
+        wanted = 0;
+      }
       source = next;
       plan.textContent = source ? 'Menghitung kebutuhan model…' : 'Tempel link model atau pilih model dari daftar.';
       if (!source) return;
       pending = setTimeout(async () => {
         const controller = request = new AbortController();
         try {
-          const response = resolved || await api('/cloud/vm-plan', { method: 'POST', body: { model: source }, signal: controller.signal });
+          const response = resolved || await api('/cloud/vm-plan', { method: 'POST', body: { model: source, context: wanted }, signal: controller.signal });
           if (controller.signal.aborted) return;
           data = response;
           renderHub();
+          context.replaceChildren(...data.contexts.map(n => opt(n, num(n) + ' token', n === data.context)));
+          contextField.hidden = !data.contexts.length;
+          context.disabled = data.contexts.length < 2;
           for (const item of mode.options) item.disabled = !choices(data, item.value).length;
           if (mode.selectedOptions[0]?.disabled) mode.value = 'auto';
           region.disabled = mode.disabled = advanced.hidden = false;
           recommendRegion(previous);
         } catch (err) {
-          if (!controller.signal.aborted) plan.replaceChildren(el('p', { class: 'inline-error' }, err.message),
+          if (controller.signal.aborted) return;
+          context.disabled = context.options.length < 2;
+          plan.replaceChildren(el('p', { class: 'inline-error' }, err.message),
             button('Coba lagi', 'refresh', () => lookup(0), 'small'));
         }
       }, delay);
@@ -653,11 +688,17 @@ export function computeModels(ctx) {
     link.oninput = () => { preset.value = ''; lookup(450); };
     link.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); lookup(0); } };
     preset.onchange = () => { link.value = ''; lookup(0); if (!preset.value) link.focus(); };
+    context.onchange = () => {
+      wanted = Number(context.value);
+      // Keep a machine the user picked, but size the recommendation again.
+      const chosen = current && current !== recommend(data, mode.value, region.value);
+      lookup(0, { region: region.value, zone: zone.value, machine: chosen && current.machine });
+    };
     mode.onchange = () => recommendRegion({ region: region.value, zone: zone.value });
     region.onchange = () => chooseRegion();
     machine.onchange = () => chooseMachine();
     zone.onchange = () => checkCloud();
-    disk.oninput = name.oninput = monitoring.onchange = limit.onchange = () => { reset(); display(); };
+    disk.oninput = name.oninput = monitoring.onchange = limit.onchange = idle.onchange = () => { reset(); display(); };
     consent.onchange = display;
     lookup(0);
     form.onsubmit = async event => {
@@ -665,7 +706,8 @@ export function computeModels(ctx) {
       if (!project || !current || submit.disabled || !form.reportValidity() || saving) return;
       const body = { project, name: name.value, model: source, revision: data.revision, task: data.task, zone: zone.value,
         cpu: current.cpu, machine: current.machine, disk: disk.valueAsNumber,
-        monitoring: monitoring.checked, max_run: Number(limit.value), confirm: consent.checked };
+        monitoring: monitoring.checked, max_run: Number(limit.value), context: data.context,
+        idle: Number(idle.value), confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

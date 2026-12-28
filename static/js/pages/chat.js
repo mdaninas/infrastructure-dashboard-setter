@@ -11,12 +11,14 @@ import {
   notify,
   download,
   store,
-  idPath
+  idPath,
+  num
 } from '../ui.js';
 import { modelPicker, stream, applyEvent, formatted, textContent } from '../models.js';
 
 import { dictation, transcriptionPage } from '../speech.js';
 import { orb } from '../orb.js';
+import { contextOf } from './compute.js';
 
 const samples = [
   [
@@ -51,6 +53,14 @@ export function chatLock({ vm, providers = [], offline = false }) {
   if (vm) return vm.status === 'ready' ? null : 'vm';
   if (!providers.some((p) => p.ready)) return 'none';
   return offline ? 'offline' : null;
+}
+
+// Tokens in the latest exchange once they fill most of the model's context, else null.
+export function nearlyFull(messages, context) {
+  const metrics = messages.at(-1)?.metrics;
+  if (!context || metrics?.prompt_tokens == null || metrics.completion_tokens == null) return null;
+  const used = metrics.prompt_tokens + metrics.completion_tokens;
+  return used >= context * 0.8 ? used : null;
 }
 
 export function chatContent(text, attachments) {
@@ -364,6 +374,12 @@ export async function chatPage(view, ctx) {
               reason === 'offline' ? 'Kelola provider' : 'Hubungkan provider'))
     ] : []));
     updateSend();
+    const used = reason ? null : nearlyFull(doc.messages, vm && contextOf(vm));
+    full.hidden = used == null;
+    if (used != null) full.replaceChildren(
+      el('p', { role: 'status' }, icon('alert', 16), 'Percakapan hampir penuh: ' + num(used) + ' dari ' + num(contextOf(vm)) +
+        ' token. Setelah penuh, model bisa melupakan pesan lama atau menolak menjawab.'),
+      el('a', { class: 'btn small', href: ctx.chatRoot }, 'Chat baru'));
     const position = stage.scrollTop;
     replaceMessages();
     stage.scrollTop = position;
@@ -670,6 +686,7 @@ export async function chatPage(view, ctx) {
     el('div', { class: 'chat-compose-actions' }, group(file, attach, voice.button, status), group(keyHint, send))
   );
   const lock = el('div', { class: 'chat-lock', hidden: true });
+  const full = el('div', { class: 'chat-lock chat-full', hidden: true });
   view.replaceChildren(
     el(
       'section',
@@ -680,7 +697,7 @@ export async function chatPage(view, ctx) {
         ? el('div', { class: 'vm-chat-model' }, el('small', {}, locked() ? 'VM belum siap' : 'Model VM'), el('strong', { title: vm.model }, vm.model))
         : picker.view, group(singleInput ? null : settingsButton, more)),
       stage,
-      el('div', { class: 'chat-composer-wrap' }, composer, lock)
+      el('div', { class: 'chat-composer-wrap' }, full, composer, lock)
     )
   );
   setBusy(false);

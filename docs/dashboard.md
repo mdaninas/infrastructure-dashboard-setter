@@ -56,9 +56,17 @@ The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/mon
 
 ## Stop a VM automatically
 
-**Mati otomatis setelah menyala** in both VM forms limits how long a VM runs, from 1 hour to 7 days. The default is 8 hours for **LLM VM** and no limit for **Native VM**. Google enforces it with [`--max-run-duration`](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime), so it works while the dashboard and Cloud Shell are closed.
+Both settings work while the dashboard and Cloud Shell are closed. A stopped VM keeps its disk, which is still billed.
 
-- The VM stops even while it is in use. Its disk stays and is still billed.
+**Mati jika tidak dipakai** in the **LLM VM** form turns the VM off after 15 minutes to 4 hours without requests to the model. The default is 1 hour.
+
+- Chat and [calls from other apps](compute-engine-models.md#use-the-model-from-another-app) count as use. Status checks from the dashboard do not. The VM stays on while the model is being installed or is still answering.
+- The countdown restarts each time the VM starts. **Nyalakan** lets you change the time or turn it off.
+- A small timer inside the VM does the check, so it exists only on VMs created with this release or later.
+
+**Mati otomatis setelah menyala** in both VM forms limits how long a VM runs, from 1 hour to 7 days. The default is 8 hours for **LLM VM** and no limit for **Native VM**. Google enforces it with [`--max-run-duration`](https://docs.cloud.google.com/compute/docs/instances/limit-vm-runtime).
+
+- The VM stops even while it is in use.
 - The countdown restarts each time the VM starts. **Nyalakan** lets you pick a different limit first.
 - Google changes the limit only on a stopped VM. To extend a running VM, stop it and start it with a new limit.
 - The VM card and **Daftar VM** show the stop time, including limits set in the Google Cloud console.

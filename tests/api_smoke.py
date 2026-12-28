@@ -186,6 +186,10 @@ def check_api(api, mock, legacy, password):
         assert invalid["error"] != offline["error"], change
     plan = call("/api/cloud/vm-plan", "POST", {"model": vm_catalog["models"][0]["id"]}, headers=proxied)
     assert plan["format"] == "GGUF" and any(o["gpu"] == "NVIDIA T4" for o in plan["options"])
+    assert plan["context"] == 8192 and plan["contexts"] == [2048, 4096, 8192, 16384, 32768]
+    preset = {"model": vm_catalog["models"][0]["id"]}
+    assert call("/api/cloud/vm-plan", "POST", {**preset, "context": 32768}, headers=proxied)["ram"] > 0
+    call("/api/cloud/vm-plan", "POST", {**preset, "context": 3000}, status=400, headers=proxied)
     alt = call("/api/cloud/vm-gguf", "POST", {"model": vm_catalog["models"][0]["id"]}, headers=proxied)
     assert alt["model"] == plan["model"] and any(not o["gpu"] for o in alt["options"])
     call("/api/cloud/vm-gguf", "POST", {"model": "https://example.org/team/model"}, status=400)

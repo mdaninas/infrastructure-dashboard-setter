@@ -250,6 +250,30 @@ pub async fn metadata(st: &Shared, repo: &str, revision: Option<&str>) -> ApiRes
     serde_json::from_slice(&data).map_err(|_| bad("Metadata model tidak valid."))
 }
 
+/// The architecture of a model, used only to estimate memory. None when it cannot be read.
+pub async fn config(st: &Shared, repo: &str, revision: &str) -> Option<Value> {
+    let key = token(st).map(|(key, _)| key).unwrap_or_default();
+    // An expired saved token must not hide public files.
+    for key in [Some(key).filter(|k| !k.is_empty()), None] {
+        let mut req = st
+            .http
+            .get(format!("{HUB}/{repo}/raw/{revision}/config.json"))
+            .timeout(Duration::from_secs(8));
+        let signed = key.is_some();
+        if let Some(key) = key {
+            req = req.bearer_auth(key);
+        }
+        let res = req.send().await.ok()?;
+        if res.status().is_success() {
+            return serde_json::from_slice(&limited(res, 1_000_000).await.ok()?).ok();
+        }
+        if !signed {
+            break;
+        }
+    }
+    None
+}
+
 async fn limited(mut res: Response, limit: usize) -> ApiResult<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|_| bad(NETWORK))? {

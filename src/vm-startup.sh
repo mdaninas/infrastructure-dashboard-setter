@@ -8,6 +8,7 @@ gpu='@GPU@'
 revision='@REVISION@'
 gated='@GATED@'
 task='@TASK@'
+context='@CONTEXT@'
 # Official linux/amd64 vllm/vllm-openai:v0.35.0
 vllm='docker.io/vllm/vllm-openai@sha256:2bc6605febd23ee04e059289f098f85346c403fb43c674df16279ed1aeb7d9ff'
 stage=installing
@@ -18,6 +19,36 @@ report() {
 }
 trap 'report "failed-$stage"' ERR
 report "$stage"
+# The idle check treats a locked file as activity. The lock ends with this script.
+mkdir -p /run/llmd /var/lib/llmd
+exec 9>/run/llmd/setup
+flock 9
+install_idle_check() {
+  cat >/usr/local/sbin/llmd-idle <<'IDLE_CHECK'
+@IDLE@
+IDLE_CHECK
+  chmod 755 /usr/local/sbin/llmd-idle
+  cat >/etc/systemd/system/llmd-idle.service <<'UNIT'
+[Unit]
+Description=Power off when the model is not used
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/llmd-idle
+UNIT
+  cat >/etc/systemd/system/llmd-idle.timer <<'UNIT'
+[Unit]
+Description=Check every minute whether the model is used
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl daemon-reload && systemctl enable --now llmd-idle.timer
+}
+# Installed first, so a failed setup does not keep an unused VM running either.
+install_idle_check || echo 'The idle check was not installed.' >&2
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 if [[ "$gpu" == yes ]]; then
@@ -68,6 +99,13 @@ timeout 600 bash /var/lib/llmd-ops-agent.sh </dev/null || echo 'Ops Agent was no
 umask 077
 # The model manager is loopback only. IAP clients can access inference and discovery.
 cat >/etc/nginx/sites-available/llmd <<'CONF'
+# The idle check reads when this log last changed. The dashboard lists models to test
+# the connection, so that request does not count as use.
+map $uri $llmd_used {
+    default 1;
+    /v1/models 0;
+}
+log_format llmd_used '$msec';
 server {
     listen 11435;
     allow 35.235.240.0/20;
@@ -83,6 +121,7 @@ server {
     }
     location ~ ^/v1/(models|chat/completions|audio/transcriptions)$ {
         if ($http_authorization != "Bearer @KEY@") { return 403; }
+        access_log /var/lib/llmd/requests llmd_used if=$llmd_used;
         proxy_set_header Authorization "";
         proxy_set_header Host localhost;
         proxy_http_version 1.1;
@@ -148,7 +187,7 @@ if [[ -n "$projector" ]]; then
       --health-cmd='curl -fsS http://127.0.0.1:11434/health' \
       -v "$weights:/weights:ro" \
       "$server" -m "/weights/$file" --mmproj "/weights/$projector" "${offload[@]}" \
-      --alias "$model" --host 127.0.0.1 --port 11434 --jinja --parallel 1 --ctx-size 4096 --no-webui --offline
+      --alias "$model" --host 127.0.0.1 --port 11434 --jinja --parallel 1 --ctx-size "$context" --no-webui --offline
   else
     docker start llmd
   fi
@@ -186,14 +225,13 @@ snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2], local_dir="/weights
     extra=()
     case "$task" in
       speech) ;; # Whisper sets its own decoder context.
-      vision) args+=(--max-model-len 4096) ;;
       classification|image-classification|embedding|seq2seq)
         cat >/var/lib/llmd-transformers.py <<'ADAPTER'
 @TRANSFORMERS@
 ADAPTER
         extra=(--entrypoint python3 -v /var/lib/llmd-transformers.py:/serve.py:ro)
         args=(/serve.py "$model" "$task") ;;
-      *) args+=(--max-model-len 2048) ;;
+      *) args+=(--max-model-len "$context") ;;
     esac
     docker run -d --name llmd --restart unless-stopped --network host --shm-size=2g --gpus all \
       -v "$weights:/weights:ro" -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 \
@@ -215,7 +253,7 @@ fi
 if ! docker container inspect llmd >/dev/null 2>&1; then
   docker run -d --name llmd --restart unless-stopped --network host "${device[@]}" "${mount[@]}" \
     -v llmd-models:/root/.ollama -e OLLAMA_HOST=127.0.0.1:11434 \
-    -e OLLAMA_CONTEXT_LENGTH=2048 -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_NO_CLOUD=1 "$image"
+    -e OLLAMA_CONTEXT_LENGTH="$context" -e OLLAMA_KEEP_ALIVE=-1 -e OLLAMA_NUM_PARALLEL=1 -e OLLAMA_NO_CLOUD=1 "$image"
 else
   docker start llmd
 fi
@@ -237,7 +275,7 @@ stage=starting
 report "$stage"
 # Warm the weights before publishing the provider.
 curl -fsS --max-time 300 -H 'Content-Type: application/json' \
-  -d "{\"model\":\"$model\",\"stream\":false,\"keep_alive\":\"10m\"}" \
+  -d "{\"model\":\"$model\",\"stream\":false}" \
   http://127.0.0.1:11434/api/generate >/dev/null
 if [[ "$gpu" == yes ]]; then
   curl -fsS http://127.0.0.1:11434/api/ps |

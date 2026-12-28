@@ -22,8 +22,8 @@ pub mod monitoring;
 pub mod native;
 
 const BASE: &str = "https://compute.googleapis.com/compute/v1/projects";
-const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,max_run,started,
-    uid!='' AS provisioned, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
+const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,max_run,started,context,idle,
+    uid!='' AS provisioned, status='failed' AND action='watch' AND misses>0 AS retrying, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
 pub type Tunnels = Mutex<HashMap<String, (Child, u16)>>;
@@ -113,6 +113,12 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
         // Seconds a VM may run before Google stops it. Zero means no limit.
         ("max_run", "INTEGER NOT NULL DEFAULT 0"),
         ("started", "TEXT NOT NULL DEFAULT ''"),
+        // Consecutive checks that could not reach Google Cloud or the VM.
+        ("misses", "INTEGER NOT NULL DEFAULT 0"),
+        // Tokens of chat history. Zero is a VM from before this was a choice.
+        ("context", "INTEGER NOT NULL DEFAULT 0"),
+        // Seconds without requests before the VM powers off. Null when it cannot.
+        ("idle", "INTEGER"),
     ] {
         if db
             .query_one(
@@ -153,6 +159,10 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
 fn s<'a>(r: &'a Value, key: &str) -> &'a str {
     r[key].as_str().unwrap_or_default()
 }
+/// A problem that can pass without the user, such as a dropped connection.
+fn unavailable(msg: impl Into<String>) -> AppError {
+    AppError(StatusCode::SERVICE_UNAVAILABLE, msg.into())
+}
 fn host_error() -> AppError {
     bad("Jalankan dashboard dengan login di Cloud Shell pada project dan akun pembuat VM.")
 }
@@ -184,7 +194,7 @@ pub async fn list(State(st): State<Shared>) -> Reply {
     Ok(Json(json!({
         "project": host.as_ref().map(|a| &a.0), "account": host.as_ref().map(|a| &a.1),
         "deployments": rows, "cpus": CPUS,
-        "models": MODELS.iter().map(|(id,params,min)| json!({"id":id,"params":params,"min":min})).collect::<Vec<_>>(),
+        "models": MODELS.iter().map(|(id,params,min,_)| json!({"id":id,"params":params,"min":min})).collect::<Vec<_>>(),
         "regions": REGIONS.iter().map(|(id,name,rate)| json!({"id":id,"name":name,"rate":rate})).collect::<Vec<_>>()
     })))
 }
@@ -206,6 +216,11 @@ pub struct Create {
     monitoring: bool,
     #[serde(default)]
     max_run: u32,
+    /// Zero lets the planner choose.
+    #[serde(default)]
+    context: u32,
+    #[serde(default)]
+    idle: u32,
     confirm: bool,
 }
 /// Google accepts limits from 30 seconds to 120 days.
@@ -214,6 +229,12 @@ fn check_limit(seconds: u32) -> ApiResult<()> {
         return Err(bad(
             "Batas waktu menyala harus antara 30 detik dan 120 hari.",
         ));
+    }
+    Ok(())
+}
+fn check_idle(seconds: u32) -> ApiResult<()> {
+    if seconds != 0 && !(300..=86_400).contains(&seconds) {
+        return Err(bad("Waktu tidak dipakai harus antara 5 menit dan 24 jam."));
     }
     Ok(())
 }
@@ -263,10 +284,11 @@ fn validate(input: &Create, plan: &vm_plan::Plan) -> ApiResult<String> {
 fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> ApiResult<Value> {
     let machine = validate(input, plan)?;
     check_limit(input.max_run)?;
+    check_idle(input.idle)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring,max_run)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring,max_run,context,idle)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -277,7 +299,7 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
             input.disk,
             plan.model,
             hex::encode(rand::random::<[u8; 32]>()),
-            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring, input.max_run
+            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring, input.max_run, plan.context, input.idle
         ],
     )?;
     if count == 0 {
@@ -294,7 +316,7 @@ pub async fn create(State(st): State<Shared>, Json(input): Json<Create>) -> Repl
     if input.project != project {
         return Err(host_error());
     }
-    let plan = vm_plan::resolve(&st, &input.model).await?;
+    let plan = vm_plan::resolve(&st, &input.model, input.context).await?;
     let machine = validate(&input, &plan)?;
     crate::vm_check::require_gpu(&st, &project, &input.zone, &machine).await?;
     enqueue(&st.db, &input, &account, &plan).map(Json)
@@ -363,6 +385,7 @@ pub struct Confirm {
     confirm: bool,
     name: String,
     max_run: Option<u32>,
+    idle: Option<u32>,
 }
 fn lookup(db: &db::Db, id: &str) -> ApiResult<Value> {
     db.query_one("SELECT * FROM vm_models WHERE id=?", [id])?
@@ -403,8 +426,13 @@ fn queue_action(db: &db::Db, row: &Value, action: &str, input: Confirm) -> ApiRe
     };
     let limit = input.max_run.filter(|_| action == "start");
     check_limit(limit.unwrap_or(0))?;
-    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0,max_run=COALESCE(?,max_run) WHERE id=? AND rev=? AND status=?",
-        params![action,next,limit,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
+    // VMs from before this option have no script that could power them off.
+    let idle = input
+        .idle
+        .filter(|_| action == "start" && !row["idle"].is_null());
+    check_idle(idle.unwrap_or(0))?;
+    if db.exec("UPDATE vm_models SET action=?,status=?,message='',rev=rev+1,next=0,stage_since=0,misses=0,max_run=COALESCE(?,max_run),idle=COALESCE(?,idle) WHERE id=? AND rev=? AND status=?",
+        params![action,next,limit,idle,s(row,"id"),row["rev"].as_i64(),status])? == 0 {
         return Err(bad("Status VM berubah. Segarkan halaman."));
     }
     Ok(())
@@ -466,7 +494,7 @@ fn compute_url(row: &Value) -> String {
     )
 }
 async fn read(st: &Shared, url: String) -> ApiResult<Option<Value>> {
-    let token = st.cloud_auth.token(None).await.map_err(bad)?;
+    let token = st.cloud_auth.token(None).await.map_err(unavailable)?;
     match cloud_projects::google_json(st.http.get(url), &token).await {
         Ok(body) => Ok(Some(body)),
         Err(e) if e.0 == StatusCode::NOT_FOUND => Ok(None),
@@ -524,6 +552,12 @@ fn is_native(row: &Value) -> bool {
 fn gpu(row: &Value) -> bool {
     !s(row, "machine").starts_with("e2-")
 }
+fn context(row: &Value) -> u64 {
+    match row["context"].as_u64() {
+        Some(tokens) if tokens > 0 => tokens,
+        _ => vm_plan::shortest(s(row, "task")).into(),
+    }
+}
 fn startup(row: &Value) -> String {
     include_str!("vm-startup.sh")
         .replace("@PROJECTOR@", s(row, "projector"))
@@ -548,10 +582,16 @@ fn startup(row: &Value) -> String {
             },
         )
         .replace("@MODEL@", s(row, "model"))
+        .replace("@CONTEXT@", &context(row).to_string())
+        .replace("@IDLE@", include_str!("vm-idle.sh"))
         .replace("@GPU@", if gpu(row) { "yes" } else { "no" })
         .replace("@REVISION@", s(row, "revision"))
         .replace("@KEY@", s(row, "secret"))
         .replace("@IMAGE@", crate::cloud_run::IMAGE)
+}
+/// Read by vm-idle.sh every minute, so the choice can change between runs.
+fn idle_metadata(row: &Value) -> String {
+    format!("llmd-idle={}", row["idle"].as_u64().unwrap_or(0))
 }
 fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Vec<String>> {
     let id = s(row, "id");
@@ -581,7 +621,10 @@ fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Ve
     }
     // Only model VMs report their setup stage through guest attributes.
     if startup.is_some() && !is_native(row) {
-        args.push("--metadata=enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE".into());
+        args.push(format!(
+            "--metadata=enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE,{}",
+            idle_metadata(row)
+        ));
     } else {
         args.push("--metadata=block-project-ssh-keys=TRUE".into());
     }
@@ -687,11 +730,11 @@ async fn forward(st: &Shared, row: &Value) -> ApiResult<u16> {
     {
         return Ok(*port);
     }
-    let listener =
-        std::net::TcpListener::bind("127.0.0.1:0").map_err(|_| bad("Port IAP tidak tersedia."))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|_| unavailable("Port IAP tidak tersedia."))?;
     let addr = listener
         .local_addr()
-        .map_err(|_| bad("Port IAP tidak tersedia."))?;
+        .map_err(|_| unavailable("Port IAP tidak tersedia."))?;
     drop(listener);
     let mut child = gcloud(
         row,
@@ -706,7 +749,7 @@ async fn forward(st: &Shared, row: &Value) -> ApiResult<u16> {
     )
     .stderr(Stdio::null())
     .spawn()
-    .map_err(|_| bad("Gagal menjalankan tunnel IAP."))?;
+    .map_err(|_| unavailable("Gagal menjalankan tunnel IAP."))?;
     for _ in 0..80 {
         if !matches!(child.try_wait(), Ok(None)) {
             break;
@@ -717,7 +760,7 @@ async fn forward(st: &Shared, row: &Value) -> ApiResult<u16> {
         }
         sleep(Duration::from_millis(250)).await;
     }
-    Err(bad(
+    Err(unavailable(
         "Tunnel IAP gagal. Periksa izin IAP-secured Tunnel User dan akses firewall IAP ke port 11435.",
     ))
 }
@@ -814,7 +857,7 @@ fn progress(
     delay: f64,
 ) -> ApiResult<()> {
     db.exec(
-        "UPDATE vm_models SET action=?, status=?,message=?,next=?,
+        "UPDATE vm_models SET action=?, status=?,message=?,next=?,misses=0,
          stage_since=CASE WHEN stage_since=0 OR status!=? THEN ? ELSE stage_since END
          WHERE id=? AND rev=?",
         params![
@@ -831,12 +874,43 @@ fn progress(
     Ok(())
 }
 
+/// Failed checks in a row before the card reports a problem.
+const GRACE: i64 = 3;
+
+/// Record a failed step. A dropped connection must not lock a healthy VM, so it is
+/// checked again. Other errors wait for the user.
+fn settle(db: &db::Db, row: &Value, error: &AppError) -> ApiResult<()> {
+    let action = s(row, "action");
+    let passing = error.0.is_server_error() || error.0 == StatusCode::TOO_MANY_REQUESTS;
+    if !passing {
+        return progress(db, row, action, "failed", &error.1, 300.0);
+    }
+    let misses = row["misses"].as_i64().unwrap_or(0) + 1;
+    if misses >= GRACE {
+        progress(db, row, action, "failed", &error.1, 60.0)?;
+    }
+    db.exec(
+        "UPDATE vm_models SET misses=?1,
+         next=CASE WHEN ?1<?2 THEN ?3 ELSE next END,
+         message=CASE WHEN ?1<?2 THEN 'Koneksi terganggu. Memeriksa ulang…' ELSE message END
+         WHERE id=?4 AND rev=?5",
+        params![
+            misses,
+            GRACE,
+            db::now() + 5.0 * misses as f64,
+            s(row, "id"),
+            row["rev"].as_i64()
+        ],
+    )?;
+    Ok(())
+}
+
 async fn check_deployment_quota(st: &Shared, row: &Value) -> ApiResult<()> {
     crate::vm_check::require_gpu(st, s(row, "project"), s(row, "zone"), s(row, "machine")).await
 }
 
 async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
-    authorize(st, row).await?;
+    authorize(st, row).await.map_err(|e| unavailable(e.1))?;
     let db = &st.db;
     let id = s(row, "id");
     let name = s(row, "name");
@@ -1014,6 +1088,21 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             command.extend(args.iter().map(String::as_str));
             run(row, &command).await?;
         }
+        if !row["idle"].is_null() {
+            let metadata = format!("--metadata={}", idle_metadata(row));
+            run(
+                row,
+                &[
+                    "compute",
+                    "instances",
+                    "add-metadata",
+                    name,
+                    &zone,
+                    &metadata,
+                ],
+            )
+            .await?;
+        }
         run(row, &["compute", "instances", "start", name, &zone]).await?;
         return progress(
             db,
@@ -1075,6 +1164,10 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         .and_then(|arr| arr.iter().find(|item| item["key"] == "stage"))
         .and_then(|item| item["value"].as_str())
         .unwrap_or("");
+    if s(row, "status") == "failed" && row["misses"] == 0 && stage != "ready" {
+        // Setup failed and waits for the user. Keep looking only to notice when the VM stops.
+        return progress(db, row, "watch", "failed", s(row, "message"), 300.0);
+    }
     let since = row["stage_since"].as_f64().unwrap_or_default();
     if since > 0.0
         && (stage == row["status"] || (stage.is_empty() && row["status"] == "installing"))
@@ -1168,7 +1261,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
                 progress(db, row, "watch", "ready", "Terhubung melalui IAP.", 45.0)
             } else {
                 st.tunnels.lock().await.remove(id);
-                Err(bad(
+                Err(unavailable(
                     "Model terpasang tetapi koneksi inferensi IAP belum siap. Coba lagi.",
                 ))
             }
@@ -1222,8 +1315,12 @@ async fn worker(st: Shared) {
             }
         }
         if let Ok((project, account)) = identity(&st).await {
-            let rows = st.db.query("SELECT * FROM vm_models WHERE next<=? AND project=? AND account=? AND status!='failed' ORDER BY next",
-                params![db::now(),project,account]);
+            // Failed VMs are still observed, but only the user repeats a failed action.
+            let rows = st.db.query(
+                "SELECT * FROM vm_models WHERE next<=? AND project=? AND account=?
+                AND (status!='failed' OR (action='watch' AND uid!='')) ORDER BY next",
+                params![db::now(), project, account],
+            );
             match rows {
                 Ok(rows) => {
                     for row in rows {
@@ -1238,8 +1335,9 @@ async fn worker(st: Shared) {
                         tasks.spawn(async move {
                             if let Err(e) = step(&st, &row).await {
                                 st.tunnels.lock().await.remove(&id);
-                                let _ =
-                                    progress(&st.db, &row, s(&row, "action"), "failed", &e.1, 0.0);
+                                if let Err(e) = settle(&st.db, &row, &e) {
+                                    tracing::warn!("VM status: {}", e.1);
+                                }
                             }
                             id
                         });
@@ -1268,6 +1366,8 @@ mod tests {
             task: None,
             monitoring: false,
             max_run: 0,
+            context: 0,
+            idle: 0,
             confirm: true,
         }
     }
@@ -1419,6 +1519,7 @@ mod tests {
             name: "llm-test".into(),
             confirm: true,
             max_run: None,
+            idle: None,
         };
         let enabled = || {
             db.query_one(
@@ -1440,7 +1541,8 @@ mod tests {
                 Confirm {
                     name: "wrong".into(),
                     confirm: true,
-                    max_run: None
+                    max_run: None,
+                    idle: None
                 }
             )
             .is_err()
@@ -1458,6 +1560,187 @@ mod tests {
         db.exec("DELETE FROM vm_models WHERE id=? AND action='delete'", [id])
             .unwrap();
         assert_eq!(enabled(), None);
+    }
+    #[test]
+    fn a_dropped_connection_does_not_lock_a_ready_vm() {
+        let (db, row) = fixture();
+        let id = s(&row, "id").to_owned();
+        let now = || lookup(&db, &id).unwrap();
+        let public = || {
+            db.query_one(&format!("{PUBLIC} WHERE id=?"), [&id])
+                .unwrap()
+                .unwrap()
+        };
+        let enabled = || {
+            db.query_one("SELECT enabled FROM providers WHERE id LIKE 'gcp-vm-%'", [])
+                .unwrap()
+                .unwrap()["enabled"]
+                .clone()
+        };
+        db.exec("UPDATE vm_models SET uid='123'", []).unwrap();
+        progress(&db, &now(), "watch", "ready", "", 0.0).unwrap();
+        let dropped = unavailable("Tunnel IAP gagal.");
+        for _ in 1..GRACE {
+            settle(&db, &now(), &dropped).unwrap();
+            assert_eq!(
+                (now()["status"].clone(), enabled()),
+                (json!("ready"), json!(1))
+            );
+        }
+        // One good check starts the count again.
+        progress(&db, &now(), "watch", "ready", "", 0.0).unwrap();
+        assert_eq!(now()["misses"], 0);
+        for _ in 0..GRACE {
+            settle(&db, &now(), &dropped).unwrap();
+        }
+        assert_eq!(
+            (now()["status"].clone(), enabled()),
+            (json!("failed"), json!(0))
+        );
+        assert_eq!(now()["message"], "Tunnel IAP gagal.");
+        assert_eq!(public()["retrying"], 1);
+        // The next check that succeeds opens the chat again without the user.
+        progress(&db, &now(), "watch", "ready", "", 0.0).unwrap();
+        assert_eq!(
+            (public()["retrying"].clone(), enabled()),
+            (json!(0), json!(1))
+        );
+
+        // An error that needs the user is reported at once.
+        settle(&db, &now(), &bad("VM tidak ditemukan.")).unwrap();
+        assert_eq!(now()["status"], "failed");
+        assert_eq!(public()["retrying"], 0);
+        // A result from before the user's action is ignored.
+        let stale = now();
+        let retry = Confirm {
+            name: "llm-test".into(),
+            confirm: true,
+            max_run: None,
+            idle: None,
+        };
+        queue_action(&db, &stale, "retry", retry).unwrap();
+        settle(&db, &stale, &bad("Terlambat.")).unwrap();
+        assert_eq!(now()["status"], "checking");
+    }
+    #[test]
+    fn idle_and_context_reach_the_vm() {
+        let (db, _) = fixture();
+        let plan = vm_plan::preset(MODELS[0].0).unwrap();
+        let create = |name: &str, idle| {
+            let input = Create {
+                name: name.into(),
+                idle,
+                ..input()
+            };
+            enqueue(&db, &input, "dev@example.com", &plan)
+        };
+        assert!(create("too-short", 60).is_err() && create("too-long", 90_000).is_err());
+        let public = create("idle-vm", 1800).unwrap();
+        assert_eq!(
+            (public["idle"].clone(), public["context"].clone()),
+            (json!(1800), json!(8192))
+        );
+        let id = s(&public, "id").to_owned();
+        let now = || lookup(&db, &id).unwrap();
+        let script = startup(&now());
+        assert!(script.contains("context='8192'") && script.contains("OLLAMA_KEEP_ALIVE=-1"));
+        assert!(script.contains("systemctl poweroff"));
+        for marker in ["@IDLE@", "@CONTEXT@"] {
+            assert!(!script.contains(marker));
+        }
+        let file = std::path::Path::new("start.sh");
+        assert!(
+            instance_args(&now(), Some(file))
+                .unwrap()
+                .iter()
+                .any(|a| a.ends_with(",llmd-idle=1800"))
+        );
+
+        let start = |idle| Confirm {
+            name: "idle-vm".into(),
+            confirm: true,
+            max_run: None,
+            idle: Some(idle),
+        };
+        let stopped = "UPDATE vm_models SET status='stopped',uid='1' WHERE id=?";
+        db.exec(stopped, [&id]).unwrap();
+        assert!(queue_action(&db, &now(), "start", start(5)).is_err());
+        queue_action(&db, &now(), "start", start(0)).unwrap();
+        assert_eq!(idle_metadata(&now()), "llmd-idle=0");
+        // A VM from an earlier release has no idle check and keeps its fixed context.
+        db.exec(stopped, [&id]).unwrap();
+        db.exec("UPDATE vm_models SET idle=NULL,context=0", [])
+            .unwrap();
+        queue_action(&db, &now(), "start", start(1800)).unwrap();
+        assert!(now()["idle"].is_null());
+        assert_eq!(context(&now()), 2048);
+        assert_eq!(context(&json!({"task":"vision","context":0})), 4096);
+    }
+    /// Runs the real script with stand-ins for the metadata server and systemd.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_script_powers_off_only_an_unused_vm() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+        let dir = std::env::temp_dir().join(format!("llmd-idle-{}", db::new_id()));
+        let bin = dir.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for (name, body) in [
+            ("curl", "cat \"$TEST_DIR/limit\""),
+            ("ss", "cat \"$TEST_DIR/connections\""),
+            ("systemctl", "echo \"$@\" >>\"$TEST_DIR/off\""),
+        ] {
+            let file = bin.join(name);
+            fs::write(&file, format!("#!/bin/bash\n{body}\n")).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let write = |name: &str, text: &str| fs::write(dir.join(name), text).unwrap();
+        let old = |name: &str| {
+            let file = fs::File::options()
+                .create(true)
+                .append(true)
+                .open(dir.join(name))
+                .unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(4000))
+                .unwrap();
+        };
+        let powers_off = || {
+            let _ = fs::remove_file(dir.join("off"));
+            let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+            let status = Command::new("bash")
+                .args(["-c", include_str!("vm-idle.sh")])
+                .env("PATH", path)
+                .env("TEST_DIR", &dir)
+                .env("LLMD_STATE", &dir)
+                .env("LLMD_RUN", &dir)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            fs::read_to_string(dir.join("off")).is_ok_and(|s| s.trim() == "poweroff")
+        };
+        write("limit", "3600");
+        write("connections", "");
+        assert!(!powers_off(), "a fresh boot counts as use");
+        old("active");
+        write("requests", "1");
+        assert!(!powers_off(), "a recent request");
+        old("requests");
+        write("connections", "ESTAB 0 0 127.0.0.1:50000 127.0.0.1:11434");
+        assert!(!powers_off(), "an answer in progress");
+        write("connections", "");
+        assert!(!powers_off(), "the answer just ended");
+        old("active");
+        let setup = fs::File::create(dir.join("setup")).unwrap();
+        setup.lock().unwrap();
+        assert!(!powers_off(), "setup is still running");
+        drop(setup);
+        old("active");
+        for limit in ["0", "", "abc", "7200"] {
+            write("limit", limit);
+            assert!(!powers_off(), "limit {limit}");
+        }
+        write("limit", "3600");
+        assert!(powers_off());
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn run_limit_follows_the_form_the_start_dialog_and_google() {
@@ -1498,6 +1781,7 @@ mod tests {
             name: "llm-test".into(),
             confirm: true,
             max_run,
+            idle: Some(900),
         };
         assert!(queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(5))).is_err());
         queue_action(&db, &lookup(&db, &id).unwrap(), "start", start(Some(7200))).unwrap();

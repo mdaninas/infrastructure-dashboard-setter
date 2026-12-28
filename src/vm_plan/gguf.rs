@@ -60,7 +60,7 @@ pub async fn alternative(
     State(st): State<Shared>,
     Json(req): Json<Lookup>,
 ) -> ApiResult<Json<Plan>> {
-    let source = resolve(&st, &req.model).await?;
+    let source = resolve(&st, &req.model, req.context).await?;
     if let Some(access) = &source.access
         && !access.allowed
     {
@@ -101,9 +101,12 @@ pub async fn alternative(
             failed = true;
             continue;
         };
-        let Some(plan) = cpu_file(&source.repo, &repo, &data) else {
+        let Some(mut plan) = cpu_file(&source.repo, &repo, &data) else {
             continue;
         };
+        if plan.set_context(cache(&st, &plan, &data).await, 0).is_err() {
+            continue;
+        }
         let plan = with_access(&st, plan, &data).await;
         let allowed = plan.access.as_ref().is_none_or(|a| a.allowed);
         let preserves_task = source.task == plan.task;

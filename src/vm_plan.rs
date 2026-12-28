@@ -8,12 +8,22 @@ use serde_json::Value;
 pub mod gguf;
 
 const GIB: f64 = 1073741824.0;
-pub const PRESETS: &[(&str, f64, u32)] = &[
-    ("Qwen/Qwen2.5-0.5B-Instruct-GGUF", 0.50, 2),
-    ("Qwen/Qwen2.5-1.5B-Instruct-GGUF", 1.55, 2),
-    ("Qwen/Qwen2.5-3B-Instruct-GGUF", 3.1, 2),
-    ("bartowski/Qwen2.5-7B-Instruct-GGUF", 7.62, 4),
+/// Repository, billions of parameters, minimum vCPUs, and KV cache bytes per token.
+pub const PRESETS: &[(&str, f64, u32, f64)] = &[
+    ("Qwen/Qwen2.5-0.5B-Instruct-GGUF", 0.50, 2, 12_288.0),
+    ("Qwen/Qwen2.5-1.5B-Instruct-GGUF", 1.55, 2, 28_672.0),
+    ("Qwen/Qwen2.5-3B-Instruct-GGUF", 3.1, 2, 36_864.0),
+    ("bartowski/Qwen2.5-7B-Instruct-GGUF", 7.62, 4, 57_344.0),
 ];
+/// Tokens of prompt and reply that a chat VM can hold.
+const CONTEXTS: &[u32] = &[2048, 4096, 8192, 16384, 32768];
+/// Preferred when it needs no bigger machine than the shortest context.
+const COMFORTABLE: u32 = 8192;
+
+/// The context included in the base memory estimate. Images take more tokens than text.
+pub fn shortest(task: &str) -> u32 {
+    if task == "vision" { 4096 } else { 2048 }
+}
 // Local preview and E2 GGUF fallback. USD/hour per two vCPUs for Linux on demand.
 pub const REGIONS: &[(&str, &str, f64)] = &[
     ("asia-southeast2", "Jakarta", 0.0901),
@@ -51,7 +61,61 @@ pub struct Plan {
     weights: f64,
     ram: u32,
     vram: u32,
+    /// GiB for the weights, runtime and shortest context.
+    #[serde(skip)]
+    base: f64,
+    /// Zero when the task has no chat history.
+    pub context: u32,
+    contexts: Vec<u32>,
     pub options: Vec<Choice>,
+}
+
+/// What a longer context costs, and the longest one the model was trained for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cache {
+    token: f64,
+    limit: u32,
+}
+
+impl Cache {
+    /// Keys and values use two bytes each. Layers with a sliding window need less, so
+    /// this is an upper bound for them.
+    fn from_config(config: &Value) -> Option<Self> {
+        let cfg = config
+            .get("text_config")
+            .filter(|c| c.is_object())
+            .unwrap_or(config);
+        let read = |names: &[&str]| {
+            names
+                .iter()
+                .find_map(|n| cfg[*n].as_u64())
+                .filter(|n| (1..=100_000_000).contains(n))
+        };
+        let layers = read(&["num_hidden_layers", "n_layer"])?;
+        let heads = read(&["num_attention_heads", "n_head"])?;
+        let shared = read(&["num_key_value_heads"]).unwrap_or(heads);
+        let dim =
+            read(&["head_dim"]).or_else(|| Some(read(&["hidden_size", "n_embd"])? / heads))?;
+        Some(Cache {
+            token: (layers * shared * dim * 4) as f64,
+            limit: read(&["max_position_embeddings", "n_positions"])? as u32,
+        })
+    }
+
+    /// GGUF repositories often have no config. The Hub reads the size and trained
+    /// context from the file, which gives a rough but generous estimate.
+    fn from_gguf(data: &Value) -> Option<Self> {
+        let params = data["gguf"]["total"].as_u64().filter(|n| *n > 0)? as f64 / 1e9;
+        Some(Cache {
+            token: 65_536.0 + 32_768.0 * params,
+            limit: data["gguf"]["context_length"].as_u64()?.min(100_000_000) as u32,
+        })
+    }
+}
+
+/// Memory in whole GiB for a CPU host and for a GPU.
+fn memory(gib: f64) -> (u32, u32) {
+    ((gib + 2.0).ceil() as u32, gib.ceil() as u32)
 }
 fn choices(weights: f64, ram: u32, vram: u32, gguf: bool) -> Vec<Choice> {
     let mut options = Vec::new();
@@ -191,7 +255,7 @@ impl Plan {
                 "Bobot terlalu besar atau tidak diketahui. Coba versi GGUF yang lebih kecil.",
             ));
         }
-        let vram = if projector.is_some() {
+        let base = if projector.is_some() {
             // Budget for the image encoder workspace and the 4096-token context.
             weights * 1.15 + 3.5
         } else if gguf {
@@ -199,8 +263,7 @@ impl Plan {
         } else {
             weights * 1.12 + 3.0
         };
-        let ram = (vram + 2.0).ceil() as u32;
-        let vram = vram.ceil() as u32;
+        let (ram, vram) = memory(base);
         let options = choices(weights, ram, vram, gguf);
         if options.is_empty() {
             return Err(bad(
@@ -230,14 +293,56 @@ impl Plan {
             weights,
             ram,
             vram,
+            base,
+            context: 0,
+            contexts: vec![],
             options,
         })
+    }
+
+    /// Size the chat history. Zero picks a comfortable length that needs no bigger machine.
+    fn set_context(&mut self, cache: Option<Cache>, wanted: u32) -> ApiResult<()> {
+        if !matches!(self.task, "chat" | "vision") {
+            return Ok(());
+        }
+        let shortest = shortest(self.task);
+        let mut fits = Vec::new();
+        for &tokens in CONTEXTS.iter().filter(|c| **c >= shortest) {
+            let extra = match cache {
+                _ if tokens == shortest => 0.0,
+                Some(c) if tokens <= c.limit => c.token * (tokens - shortest) as f64 / GIB,
+                _ => break,
+            };
+            let (ram, vram) = memory(self.base + extra);
+            let options = choices(self.weights, ram, vram, self.format == "GGUF");
+            if options.is_empty() {
+                break;
+            }
+            fits.push((tokens, ram, vram, options));
+        }
+        self.contexts = fits.iter().map(|f| f.0).collect();
+        let machines = fits.first().map_or(0, |f| f.3.len());
+        let picked = if wanted == 0 {
+            fits.iter()
+                .rposition(|f| f.0 <= COMFORTABLE && f.3.len() == machines)
+        } else {
+            fits.iter().position(|f| f.0 == wanted)
+        };
+        let Some(picked) = picked else {
+            return Err(bad(
+                "Panjang percakapan ini tidak didukung model atau mesin yang tersedia. Pilih yang lebih pendek.",
+            ));
+        };
+        (self.context, self.ram, self.vram, self.options) = fits.swap_remove(picked);
+        Ok(())
     }
 }
 
 #[derive(Deserialize)]
 pub struct Lookup {
     model: String,
+    #[serde(default)]
+    context: u32,
 }
 fn parse(source: &str) -> ApiResult<(String, Option<String>)> {
     let source = source.trim();
@@ -505,18 +610,56 @@ fn from_hub(repo: &str, file: Option<&str>, data: &Value) -> ApiResult<Plan> {
     plan.pipeline = data["pipeline_tag"].as_str().unwrap_or("").into();
     Ok(plan)
 }
-pub fn preset(source: &str) -> Option<Plan> {
-    let &(repo, params, _) = PRESETS.iter().find(|m| m.0 == source)?;
-    Plan::build(repo, "", "Q4_K_M", params * 0.6e9 / GIB, true, None).ok()
+fn sized_preset(source: &str, context: u32) -> Option<ApiResult<Plan>> {
+    let &(repo, params, _, token) = PRESETS.iter().find(|m| m.0 == source)?;
+    let limit = 32768;
+    Some(
+        Plan::build(repo, "", "Q4_K_M", params * 0.6e9 / GIB, true, None).and_then(|mut plan| {
+            plan.set_context(Some(Cache { token, limit }), context)?;
+            Ok(plan)
+        }),
+    )
 }
-pub async fn resolve(st: &Shared, source: &str) -> ApiResult<Plan> {
-    if let Some(p) = preset(source) {
-        return Ok(p);
+#[cfg(test)]
+pub fn preset(source: &str) -> Option<Plan> {
+    sized_preset(source, 0)?.ok()
+}
+pub async fn resolve(st: &Shared, source: &str, context: u32) -> ApiResult<Plan> {
+    if let Some(plan) = sized_preset(source, context) {
+        return plan;
     }
     let (repo, file) = parse(source)?;
     let data = hf_hub::metadata(st, &repo, None).await?;
-    let plan = from_hub(&repo, file.as_deref(), &data)?;
+    let mut plan = from_hub(&repo, file.as_deref(), &data)?;
+    plan.set_context(cache(st, &plan, &data).await, context)?;
     Ok(with_access(st, plan, &data).await)
+}
+
+/// Where the configuration of a model is published. Conversions point to their original.
+fn config_source(plan: &Plan, data: &Value) -> Option<(String, String)> {
+    if plan.format != "GGUF" {
+        return Some((plan.repo.clone(), plan.revision.clone()));
+    }
+    let base = data["tags"]
+        .as_array()?
+        .iter()
+        .find_map(|t| t.as_str()?.strip_prefix("base_model:quantized:"))?;
+    let (repo, _) = parse(base).ok()?;
+    Some((repo, "main".into()))
+}
+
+/// Unknown models keep the shortest context, so a failed lookup never blocks a deployment.
+async fn cache(st: &Shared, plan: &Plan, data: &Value) -> Option<Cache> {
+    if !matches!(plan.task, "chat" | "vision") {
+        return None;
+    }
+    let mut found = None;
+    if let Some((repo, revision)) = config_source(plan, data) {
+        found = hf_hub::config(st, &repo, &revision)
+            .await
+            .and_then(|c| Cache::from_config(&c));
+    }
+    found.or_else(|| Cache::from_gguf(data))
 }
 
 async fn with_access(st: &Shared, mut plan: Plan, data: &Value) -> Plan {
@@ -535,7 +678,7 @@ async fn with_access(st: &Shared, mut plan: Plan, data: &Value) -> Plan {
     plan
 }
 pub async fn plan(State(st): State<Shared>, Json(req): Json<Lookup>) -> ApiResult<Json<Plan>> {
-    resolve(&st, &req.model).await.map(Json)
+    resolve(&st, &req.model, req.context).await.map(Json)
 }
 
 #[cfg(test)]
@@ -559,6 +702,63 @@ mod tests {
         ] {
             assert!(parse(bad).is_err());
         }
+    }
+    #[test]
+    fn longer_chats_stay_within_the_model_and_the_machines() {
+        let plan = |context| sized_preset(PRESETS[3].0, context).unwrap();
+        let auto = plan(0).unwrap();
+        assert_eq!((auto.context, auto.contexts.len()), (8192, 5));
+        let short = plan(2048).unwrap();
+        assert_eq!(auto.options.len(), short.options.len());
+        let long = plan(32768).unwrap();
+        assert!(long.ram > short.ram && long.vram > short.vram);
+        assert!(plan(3000).is_err() && plan(65536).is_err());
+
+        // A costly history must not pick a bigger machine unless the user asks.
+        let build = |cache, wanted| {
+            let mut p = Plan::build("a/b", "", "x.gguf", 4.0, true, None).unwrap();
+            p.set_context(cache, wanted).map(|_| p)
+        };
+        let token = 3_000_000.0;
+        let costly = Some(Cache { token, limit: 8192 });
+        assert_eq!(build(costly, 0).unwrap().context, 4096);
+        let asked = build(costly, 8192).unwrap();
+        assert_eq!(asked.contexts, [2048, 4096, 8192]);
+        assert!(asked.options.iter().all(|c| c.ram >= asked.ram));
+        assert_eq!(build(None, 0).unwrap().contexts, [2048]);
+        assert!(build(None, 4096).is_err());
+        let mut speech = Plan::build("a/b", "", "", 4.0, false, None).unwrap();
+        speech.task = "speech";
+        speech.set_context(costly, 0).unwrap();
+        assert!(speech.context == 0 && speech.contexts.is_empty());
+    }
+    #[test]
+    fn history_size_comes_from_the_model_configuration() {
+        let llama = json!({"num_hidden_layers":32,"num_attention_heads":32,"num_key_value_heads":8,
+            "hidden_size":4096,"max_position_embeddings":131072});
+        let expected = Some(Cache {
+            token: 131_072.0,
+            limit: 131_072,
+        });
+        assert_eq!(Cache::from_config(&llama), expected);
+        assert_eq!(
+            Cache::from_config(&json!({"text_config":llama,"vision_config":{}})),
+            expected
+        );
+        let gpt2 = json!({"n_layer":12,"n_head":12,"n_embd":768,"n_positions":1024});
+        assert_eq!(Cache::from_config(&gpt2).unwrap().limit, 1024);
+        assert!(Cache::from_config(&json!({"model_type":"mamba"})).is_none());
+        let gguf = json!({"gguf":{"total":8_030_000_000u64,"context_length":131072},
+            "tags":["gguf","base_model:org/chat","base_model:quantized:org/chat"]});
+        assert!(Cache::from_gguf(&gguf).unwrap().token > 131_072.0);
+        let mut plan = Plan::build("a/b", "", "x.gguf", 4.0, true, None).unwrap();
+        assert_eq!(
+            config_source(&plan, &gguf),
+            Some(("org/chat".into(), "main".into()))
+        );
+        assert_eq!(config_source(&plan, &json!({})), None);
+        plan.format = "Safetensors";
+        assert_eq!(config_source(&plan, &gguf).unwrap().0, "a/b");
     }
     #[test]
     fn select_single_gguf_prefer_q4_or_explicit_and_filter_zones() {
