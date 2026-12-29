@@ -53,7 +53,7 @@ Choose a [vLLM image](https://docs.vllm.ai/en/stable/deployment/docker/) compati
 <details>
 <summary>Start and stop the dashboard VM with Starter</summary>
 
-Starter is a separate Cloud Run web app that stays reachable when the dashboard VM is off. It uses a password stored in Secret Manager. The deployment script creates a publicly reachable sign-in page, so choose a strong, unique password. Ten wrong passwords from one address block it for 10 minutes.
+Starter is a separate Cloud Run web app that stays reachable when the dashboard VM is off. It uses a password stored in Secret Manager. The deployment script creates a publicly reachable sign-in page, so choose a strong, unique password. It needs at least 12 characters. Ten wrong passwords from one address block it for 10 minutes, and 100 wrong passwords from all addresses together block new addresses.
 
 First, set up the dashboard with HTTPS and the instance-level `vmPowerOperator` role from `create-vm.sh`. On the operator machine, keep `GCP_PROJECT`, `GCP_ZONE`, and `GCP_INSTANCE` set to the target VM. Review the [Cloud Run source deployment requirements](https://docs.cloud.google.com/run/docs/deploying-source-code) and [Secret Manager setup](https://docs.cloud.google.com/run/docs/configuring/services/secrets).
 
@@ -62,7 +62,14 @@ export DASHBOARD_URL=https://llm.example.org
 bash deploy/gcp/deploy-starter.sh
 ```
 
-Enter the Starter password when prompted. On the dashboard VM, set `STARTER_URL` to the printed URL and `GCP_ENABLE_POWER=true` in `~/llm-dashboard/.env`. Run `bash ~/llm-dashboard/init.sh` to apply the settings.
+Enter the Starter password when prompted. Later runs reuse the stored password. If that one is shorter than 12 characters, the new revision does not start and the old one keeps running. Add a longer password, then run the script again.
+
+```bash
+read -rsp 'New Starter password: ' password && printf '%s' "$password" |
+  gcloud secrets versions add llm-dashboard-starter-password --project="$GCP_PROJECT" --data-file=-
+```
+
+On the dashboard VM, set `STARTER_URL` to the printed URL and `GCP_ENABLE_POWER=true` in `~/llm-dashboard/.env`. Run `bash ~/llm-dashboard/init.sh` to apply the settings.
 
 Use **Server** to configure idle shutdown or type `STOP` to stop the VM manually. In Starter, click **Hidupkan VM** (Start VM). Once the VM is running and the health check passes, click **Buka dashboard** (Open dashboard). The CLI alternative is `bash deploy/gcp/vm-power.sh status`, with `start` and `stop` also available.
 

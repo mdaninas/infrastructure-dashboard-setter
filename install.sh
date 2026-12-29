@@ -44,7 +44,7 @@ fi
 echo "Downloading the dashboard package and checksum..."
 for name in "$pkg.sha256" "$pkg"; do
     curl -q -fsSL --proto '=https' --retry 3 --connect-timeout 15 \
-        -o "$stage/$name" "$base/$name"
+        --speed-limit 1024 --speed-time 60 -o "$stage/$name" "$base/$name"
 done
 checksum=$(<"$stage/$pkg.sha256")
 digest=${checksum%% *}

@@ -11,7 +11,7 @@ services:
               count: all
               capabilities: [gpu]
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest}
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}
     restart: unless-stopped
     ipc: host
     environment:

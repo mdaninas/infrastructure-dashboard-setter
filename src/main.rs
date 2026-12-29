@@ -70,7 +70,7 @@ impl From<rusqlite::Error> for AppError {
         tracing::error!("db error: {e}");
         AppError(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Database error: {e}"),
+            "Data dashboard gagal dibaca atau disimpan. Periksa ruang disk dan log server.".into(),
         )
     }
 }
@@ -149,6 +149,12 @@ async fn stop_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
+/// Ends the program with a message for the operator instead of a panic.
+fn quit(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -158,17 +164,19 @@ async fn main() {
         )
         .init();
 
-    let cfg = config::Config::from_env();
-    let addr: SocketAddr = cfg.bind.parse().expect("BIND tidak valid");
+    let cfg = config::Config::from_env().unwrap_or_else(|e| quit(&e));
+    let addr: SocketAddr = cfg.bind.parse().unwrap_or_else(|_| {
+        quit(&format!("BIND={} tidak valid. Isi alamat IP dan port, misalnya 127.0.0.1:8080.", cfg.bind))
+    });
     if !cfg.auth_enabled() && !addr.ip().is_loopback() {
-        eprintln!("Isi APP_PASSWORD sebelum membuka dashboard ke jaringan ({addr}). Tanpa kata sandi, gunakan BIND=127.0.0.1:8080.");
-        std::process::exit(1);
+        quit(&format!("Isi APP_PASSWORD sebelum membuka dashboard ke jaringan ({addr}). Tanpa kata sandi, gunakan BIND=127.0.0.1:8080."));
     }
     if cfg.auth_enabled() && !cfg.private() && cfg.app_password.trim().chars().count() < auth::MIN_PASSWORD {
-        eprintln!("APP_PASSWORD minimal {} karakter untuk dashboard yang dibuka ke jaringan. Ganti di .env, lalu jalankan ulang.", auth::MIN_PASSWORD);
-        std::process::exit(1);
+        quit(&format!("APP_PASSWORD minimal {} karakter untuk dashboard yang dibuka ke jaringan. Ganti di .env, lalu jalankan ulang.", auth::MIN_PASSWORD));
     }
-    let db = db::Db::open(&cfg.data_dir.join("dashboard.db")).expect("gagal membuka database");
+    let file = cfg.data_dir.join("dashboard.db");
+    let db = db::Db::open(&file)
+        .unwrap_or_else(|e| quit(&format!("Database {} tidak bisa dibuka: {e}", file.display())));
 
     let client = || {
         reqwest::Client::builder()
@@ -225,10 +233,10 @@ async fn main() {
         .layer(middleware::map_response_with_state((content_policy(), https), security_headers))
         .with_state(state.clone());
 
-    tracing::info!("{} berjalan di http://{addr}", state.cfg.app_name);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("gagal bind port");
+        .unwrap_or_else(|e| quit(&format!("Alamat {addr} tidak bisa dipakai: {e}. Hentikan program lain di port itu atau ubah BIND.")));
+    tracing::info!("{} berjalan di http://{addr}", state.cfg.app_name);
     let stopping = Arc::new(tokio::sync::Notify::new());
     let serving = axum::serve(
         listener,

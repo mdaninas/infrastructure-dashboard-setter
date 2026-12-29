@@ -62,7 +62,8 @@ if [[ $mode == gpu ]]; then
         "${root[@]}" apt-get update
         "${root[@]}" apt-get install -y nvidia-container-toolkit
     fi
-    if ! "${docker_cmd[@]}" info --format '{{json .Runtimes}}' | grep -q '"nvidia"'; then
+    runtimes=$("${docker_cmd[@]}" info --format '{{json .Runtimes}}') || runtimes=
+    if [[ $runtimes != *'"nvidia"'* ]]; then
         "${root[@]}" nvidia-ctk runtime configure --runtime=docker
         "${root[@]}" systemctl restart docker
     fi

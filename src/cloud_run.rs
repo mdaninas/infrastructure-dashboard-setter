@@ -639,8 +639,10 @@ async fn worker(st: Shared) {
             .get_setting("cloud_owner")
             .and_then(|v| v.as_str().map(str::to_owned))
         else {
+            // The database can be busy or full for a moment, so try again.
             tracing::error!("Identitas provisioning Cloud Run tidak tersedia");
-            return;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
         };
         let due = st.db.query(
             "SELECT * FROM cloud_models WHERE status IN ('creating','ready','deleting')

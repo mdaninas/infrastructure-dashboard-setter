@@ -20,9 +20,9 @@ if ! gc secrets describe "$secret" >/dev/null 2>&1; then
 fi
 version=$(gc secrets versions list "$secret" --filter='state:ENABLED' --sort-by='~createTime' --limit=1 --format='value(name)')
 if [[ -z $version ]]; then
-    read -rsp 'Masukkan kata sandi Starter baru: ' password
+    read -rsp 'Masukkan kata sandi Starter baru (minimal 12 karakter): ' password
     echo >&2
-    [[ -n $password ]] || { echo "Kata sandi wajib diisi." >&2; exit 1; }
+    (( ${#password} >= 12 )) || { echo "Kata sandi Starter minimal 12 karakter." >&2; exit 1; }
     printf '%s' "$password" | gc secrets versions add "$secret" --data-file=- >/dev/null
     unset password
     version=$(gc secrets versions describe latest --secret="$secret" --format='value(name)')

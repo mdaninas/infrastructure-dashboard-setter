@@ -100,9 +100,9 @@ bash deploy/gcp/setup-vm.sh remote
 
 # Uji seluruh jalur melalui Caddy di VM, termasuk sertifikat untuk domain publik.
 echo "Menunggu dashboard di $url ..."
-for attempt in {1..30}; do
-    if curl --noproxy '*' --resolve "$endpoint:127.0.0.1" --max-time 4 -fs "$url/api/health" |
-        grep -q '"ok":true'; then
+for _ in {1..30}; do
+    health=$(curl --noproxy '*' --resolve "$endpoint:127.0.0.1" --max-time 4 -fs "$url/api/health") || health=
+    if [[ $health == *'"ok":true'* ]]; then
         if [[ $configured == http://localhost ]]; then
             echo "Dashboard siap di VM. Dari komputer Anda, buka tunnel SSH di terminal terpisah."
             echo "ssh -N -L 18080:127.0.0.1:80 -o ExitOnForwardFailure=yes USER@IP_VM"

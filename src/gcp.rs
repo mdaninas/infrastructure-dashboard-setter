@@ -3,7 +3,7 @@
 //! - Info VM (project, zone, nama) dari metadata server GCE.
 //! - Token akses dari service account yang terpasang di VM.
 //! - Stop VM: `POST compute/v1/projects/{p}/zones/{z}/instances/{nama}/stop`.
-//! - Auto-stop: tanpa aktivitas chat/batch selama N menit → VM dimatikan.
+//! - Auto-stop: tanpa aktivitas chat selama N menit → VM dimatikan.
 //!
 //! Menghidupkan VM tidak bisa dari dashboard ini (ikut mati), jadi pakai halaman
 //! Starter di Cloud Run (folder `starter/`) atau `deploy/gcp/vm-power.sh start`.
@@ -15,10 +15,8 @@ use std::{
         Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::sync::OnceCell;
-
 const METADATA: &str = "http://metadata.google.internal/computeMetadata/v1";
 const COMPUTE: &str = "https://compute.googleapis.com/compute/v1";
 
@@ -36,7 +34,10 @@ pub struct Gcp {
     fake: bool,
     last_activity: AtomicU64,
     active_chats: AtomicUsize,
-    info: OnceCell<Option<VmInfo>>,
+    metadata: String,
+    /// The VM and when it was last looked up.
+    info: tokio::sync::Mutex<(Option<VmInfo>, Option<Instant>)>,
+    retry: Duration,
     token: Mutex<Option<(String, f64)>>,
     fake_status: Mutex<String>,
     pub last_autostop_error: Mutex<Option<String>>,
@@ -50,7 +51,9 @@ impl Gcp {
             fake,
             last_activity: AtomicU64::new(db::now() as u64),
             active_chats: AtomicUsize::new(0),
-            info: OnceCell::new(),
+            metadata: METADATA.into(),
+            info: Default::default(),
+            retry: Duration::from_secs(60),
             token: Mutex::new(None),
             fake_status: Mutex::new("RUNNING".into()),
             last_autostop_error: Mutex::new(None),
@@ -67,7 +70,7 @@ impl Gcp {
         }
     }
 
-    /// Tandai ada aktivitas (dipanggil saat chat/batch berjalan).
+    /// Tandai ada aktivitas (dipanggil saat chat berjalan).
     pub fn touch(&self) {
         self.last_activity
             .store(db::now() as u64, Ordering::Relaxed);
@@ -88,7 +91,7 @@ impl Gcp {
 
     async fn md_get(&self, path: &str) -> Result<String, reqwest::Error> {
         self.md
-            .get(format!("{METADATA}/{path}"))
+            .get(format!("{}/{path}", self.metadata))
             .header("Metadata-Flavor", "Google")
             .send()
             .await?
@@ -110,38 +113,37 @@ impl Gcp {
                 fake: true,
             });
         }
-        self.info
-            .get_or_init(|| async {
-                let project = self.md_get("project/project-id").await.ok()?;
-                let zone = self
-                    .md_get("instance/zone")
-                    .await
-                    .ok()?
-                    .rsplit('/')
-                    .next()?
-                    .to_string();
-                let name = self.md_get("instance/name").await.ok()?;
-                let machine_type = self
-                    .md_get("instance/machine-type")
-                    .await
-                    .ok()
-                    .and_then(|m| m.rsplit('/').next().map(String::from))
-                    .unwrap_or_default();
-                let external_ip = self
-                    .md_get("instance/network-interfaces/0/access-configs/0/external-ip")
-                    .await
-                    .unwrap_or_default();
-                Some(VmInfo {
-                    project,
-                    zone,
-                    name,
-                    machine_type,
-                    external_ip,
-                    fake: false,
-                })
-            })
+        let mut found = self.info.lock().await;
+        if found.0.is_none() && found.1.is_none_or(|at| at.elapsed() >= self.retry) {
+            // Outside Google Cloud this fails every time. On a VM the metadata server can
+            // be late, so a failure counts only for a short while.
+            *found = (self.read_info().await, Some(Instant::now()));
+        }
+        found.0.clone()
+    }
+
+    async fn read_info(&self) -> Option<VmInfo> {
+        let project = self.md_get("project/project-id").await.ok()?;
+        let zone = self.md_get("instance/zone").await.ok()?.rsplit('/').next()?.to_string();
+        let name = self.md_get("instance/name").await.ok()?;
+        let machine_type = self
+            .md_get("instance/machine-type")
             .await
-            .clone()
+            .ok()
+            .and_then(|m| m.rsplit('/').next().map(String::from))
+            .unwrap_or_default();
+        let external_ip = self
+            .md_get("instance/network-interfaces/0/access-configs/0/external-ip")
+            .await
+            .unwrap_or_default();
+        Some(VmInfo {
+            project,
+            zone,
+            name,
+            machine_type,
+            external_ip,
+            fake: false,
+        })
     }
 
     async fn access_token(&self) -> Result<String, String> {
@@ -271,7 +273,7 @@ impl Gcp {
 fn perm_hint(code: u16, text: &str) -> String {
     if code == 403 {
         return "Akses ditolak (403). Pastikan VM memakai service account dengan role 'VM Power Operator' \
-                dan access scope cloud-platform — lihat README bagian 'Izin service account'."
+                dan access scope cloud-platform — lihat docs/infrastructure-tools.md."
             .into();
     }
     format!(
@@ -339,5 +341,44 @@ pub async fn autostop_loop(st: Shared) {
             }
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, http::StatusCode, routing::get};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    #[tokio::test]
+    async fn a_late_metadata_server_is_asked_again() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let up = ready.clone();
+        let router = Router::new().fallback(get(move |uri: axum::http::Uri| {
+            let up = up.load(Ordering::Relaxed);
+            async move {
+                if !up {
+                    return Err(StatusCode::SERVICE_UNAVAILABLE);
+                }
+                Ok(match uri.path() {
+                    "/instance/zone" => "projects/1/zones/asia-southeast2-a",
+                    "/instance/name" => "dashboard",
+                    _ => "sandbox-project",
+                })
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut gcp = Gcp::new(false);
+        gcp.metadata = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        assert!(gcp.info().await.is_none());
+        ready.store(true, Ordering::Relaxed);
+        // Not on every call, so pages stay fast outside Google Cloud.
+        assert!(gcp.info().await.is_none());
+        gcp.retry = Duration::ZERO;
+        assert_eq!(gcp.info().await.unwrap().zone, "asia-southeast2-a");
+        ready.store(false, Ordering::Relaxed);
+        assert_eq!(gcp.info().await.unwrap().name, "dashboard");
     }
 }

@@ -57,6 +57,8 @@ def main():
     results["vllm", vllm] = pypi("vllm", vllm)
     if "--no-github" not in sys.argv:
         results["ollama", ollama] = github("go", "github.com/ollama/ollama", ollama)
+        caddy = version("docker-compose.yml", r"caddy:(\d+\.\d+\.\d+)")
+        results["caddy", caddy] = github("go", "github.com/caddyserver/caddy/v2", caddy)
     for (name, release), found in results.items():
         print(f"{name} {release}: {'ok' if not found else ''}")
         for line in found:

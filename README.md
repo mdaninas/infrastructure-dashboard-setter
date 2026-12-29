@@ -1,5 +1,9 @@
 # <img src="static/img/brand.svg" width="40" height="40" align="absmiddle" alt=""> LMV
 
+[![Package dashboard](https://github.com/mdaninas/infrastructure-dashboard-setter/actions/workflows/package.yml/badge.svg)](https://github.com/mdaninas/infrastructure-dashboard-setter/actions/workflows/package.yml)
+[![Latest release](https://img.shields.io/github/v/release/mdaninas/infrastructure-dashboard-setter)](https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Create VMs, deploy language models on Google Cloud, and chat with them from your browser. The dashboard runs in Google Cloud Shell or on a small CPU-only VM and saves conversations in SQLite.
 
 <picture>
@@ -17,6 +21,26 @@ Create VMs, deploy language models on Google Cloud, and chat with them from your
 | **Native VM** | [Create a VM without a model](docs/dashboard.md#create-a-vm-without-a-model) and copy its SSH command |
 | **LLM VM** | [Estimate model requirements](docs/compute-engine-models.md#estimate-model-requirements), then deploy to [Compute Engine](docs/compute-engine-models.md#deploy-a-model-to-compute-engine) or [Cloud Run](docs/cloud-run.md) |
 | **Provider** | [Connect Hugging Face](#try-hugging-face) or another OpenAI-compatible server |
+
+## How it is built
+
+One Rust binary serves the interface and the API. It keeps its data in SQLite and reaches private model VMs through IAP tunnels. See the [architecture](docs/architecture.md) for a diagram, the source layout and the design decisions.
+
+| Part | Technology |
+| --- | --- |
+| Backend | Rust, axum, Tokio, SQLite |
+| Interface | HTML, CSS and JavaScript modules without a build step |
+| Models | vLLM, Ollama, llama.cpp, Transformers, or any OpenAI-compatible API |
+| Google Cloud | Compute Engine, Cloud Run, IAP, Cloud Monitoring |
+| Delivery | Docker Compose, Caddy, GitHub Actions |
+
+## Prerequisites
+
+| To run it | You need |
+| --- | --- |
+| In Cloud Shell | A Google account, and a project with billing if you want to create VMs |
+| On a VM | Ubuntu or Debian x86_64 with systemd, `sudo` and `curl` |
+| From source | Rust 1.95 or later with a C/C++ compiler and CMake, or Docker with Compose v2 |
 
 ## Google Cloud quickstart
 
@@ -46,13 +70,23 @@ The dashboard goes offline when the Cloud Shell session ends, but your data stay
 
 ## Install on a VM
 
-Use a VM when the dashboard should stay online. You need Ubuntu or Debian x86_64 with systemd, `sudo`, `curl` and internet access. Run this **on the VM** as your regular SSH user.
+Use a VM when the dashboard should stay online. Run this **on the VM** as your regular SSH user.
 
 ```bash
 setup=$(curl -fsSL https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download/install.sh) && bash -c "$setup"
 ```
 
 The [VM guide](docs/host-on-vm.md) covers creating the VM, opening the dashboard over SSH or HTTPS, finding the password, updates and backups.
+
+## Run from source
+
+```bash
+git clone https://github.com/mdaninas/infrastructure-dashboard-setter.git
+cd infrastructure-dashboard-setter
+cargo run --locked --bin llm-dashboard
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). No password is needed while only your computer can reach it. Creating VMs works only in Cloud Shell, so elsewhere the VM pages show a preview with estimated costs. [`.env.example`](.env.example) lists all settings, and [Local development](docs/development.md) covers Docker Compose and the tests.
 
 ## Try Hugging Face
 
@@ -75,6 +109,7 @@ You can also set `HF_TOKEN` or `OPENAI_API_KEY` in `.env` and rerun the installe
 | [Models on Cloud Run](docs/cloud-run.md) | Google Cloud connection, permissions and deployment |
 | [Host on a VM](docs/host-on-vm.md) | VM creation, installation, HTTPS, updates and backups |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and logs |
+| [Architecture](docs/architecture.md) | Diagram, source layout and design decisions |
 | [Local development](docs/development.md) | Docker Compose, Rust, tests and releases |
 | [Infrastructure tools](docs/infrastructure-tools.md) | Static IP, vLLM on a GPU, and remote VM start and stop |
 

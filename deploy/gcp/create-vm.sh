@@ -14,7 +14,7 @@ case "$mode" in
     cpu) machine=e2-standard-4; image_project=debian-cloud; family=debian-12; disk=50GB ;;
     t4|l4)
         image_project=deeplearning-platform-release
-        family=${GCP_GPU_IMAGE_FAMILY:?Pilih keluarga image GPU aktif (lihat README)}
+        family=${GCP_GPU_IMAGE_FAMILY:?Pilih keluarga image GPU aktif (lihat docs/infrastructure-tools.md)}
         disk=150GB
         compute_args+=(--maintenance-policy=TERMINATE --metadata=install-nvidia-driver=True)
         if [[ $mode == t4 ]]; then

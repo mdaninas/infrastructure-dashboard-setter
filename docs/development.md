@@ -15,7 +15,7 @@ Open [http://localhost](http://localhost). Caddy forwards requests to the dashbo
 
 ## Run with Rust
 
-Install stable Rust, a C/C++ compiler, and CMake. Run `cargo run --locked --bin llm-dashboard`, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The standalone binary uses `./data` by default. Set `DATA_DIR` to change it. The server refuses to start on a network address when `APP_PASSWORD` is empty or shorter than 12 characters.
+Install Rust 1.95 or later, a C/C++ compiler, and CMake. Run `cargo run --locked --bin llm-dashboard`, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). The standalone binary uses `./data` by default. Set `DATA_DIR` to change it. The server refuses to start on a network address when `APP_PASSWORD` is empty or shorter than 12 characters.
 
 For a Windows release build, run `cargo build --release --locked --bin llm-dashboard` and launch `target/release/llm-dashboard.exe`. The Rust binary includes the web interface.
 
@@ -23,6 +23,7 @@ For a Windows release build, run `cargo build --release --locked --bin llm-dashb
 
 ```bash
 cargo test --locked
+cargo test --locked --manifest-path starter/Cargo.toml
 cargo build --locked --bin llm-dashboard --example mock_llm
 python tests/api_smoke.py
 python tests/hub_smoke.py
@@ -41,9 +42,20 @@ BROWSER_TOOLS=../browser-tools node tests/browser_smoke.mjs
 
 The Cloud Shell test requires the Cloud Shell release archive and checksum in `target/` and runs the extracted server on Linux x86_64.
 
+## Check style
+
+CI also runs these checks. They do not block a release.
+
+```bash
+cargo fmt --check && cargo fmt --check --manifest-path starter/Cargo.toml
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --manifest-path starter/Cargo.toml -- -D warnings
+git ls-files '*.sh' | xargs shellcheck -x -S warning
+```
+
 ## Check dependencies
 
-A [weekly workflow](../.github/workflows/dependencies.yml) looks for known vulnerabilities in the Rust packages, the browser libraries in `static/vendor`, vLLM and Ollama. A failed run means that something needs an update. Run it locally with `python tests/dependency_check.py` and `cargo audit`.
+A [weekly workflow](../.github/workflows/dependencies.yml) looks for known vulnerabilities in the Rust packages, the browser libraries in `static/vendor`, vLLM, Ollama and Caddy. A failed run means that something needs an update. Run it locally with `python tests/dependency_check.py` and `cargo audit`.
 
 ## How releases work
 

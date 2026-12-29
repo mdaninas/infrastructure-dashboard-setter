@@ -22,7 +22,7 @@ PACKAGE = "llm-dashboard-cloudshell-amd64.tar.gz"
 def download(name, target):
     subprocess.run([
         "curl", "-q", "-fsSL", "--proto", "=https", "--retry", "3",
-        "--connect-timeout", "15", "-o", str(target), f"{RELEASE}/{name}",
+        "--connect-timeout", "15", "--speed-limit", "1024", "--speed-time", "60", "-o", str(target), f"{RELEASE}/{name}",
     ], check=True)
 
 

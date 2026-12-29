@@ -8,6 +8,17 @@ target/
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
 *.pem
 *.key
+# Cadangan dashboard dan kunci service account Google Cloud.
+*.lmv
+*service-account*.json
+*credentials*.json
+*.log
 __pycache__/
+.venv/
+node_modules/
+.DS_Store
+.idea/
+.vscode/

@@ -11,7 +11,7 @@ use axum::{
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, net::SocketAddr, process::Stdio, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     process::{Child, Command},
     sync::Mutex,
@@ -26,7 +26,22 @@ const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,
     uid!='' AS provisioned, status='failed' AND action='watch' AND misses>0 AS retrying, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
-pub type Tunnels = Mutex<HashMap<String, (Child, u16)>>;
+type Tunnel = Arc<Mutex<Option<(Child, u16)>>>;
+
+/// One IAP tunnel per VM. Each has its own lock, so a VM that is slow to open does not
+/// hold up the others.
+#[derive(Default)]
+pub struct Tunnels(std::sync::Mutex<HashMap<String, Tunnel>>);
+
+impl Tunnels {
+    fn slot(&self, id: &str) -> Tunnel {
+        self.0.lock().unwrap().entry(id.into()).or_default().clone()
+    }
+    /// The process ends with its last user. One that is still opening is dropped when done.
+    fn close(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
+    }
+}
 
 fn schema(db: &db::Db) -> rusqlite::Result<()> {
     db.exec(
@@ -40,76 +55,14 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
         UNIQUE(project,zone,name))",
         [],
     )?;
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='revision'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec(
-            "ALTER TABLE vm_models ADD COLUMN revision TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='gated'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec(
-            "ALTER TABLE vm_models ADD COLUMN gated INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='task'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec(
-            "ALTER TABLE vm_models ADD COLUMN task TEXT NOT NULL DEFAULT 'chat'",
-            [],
-        )?;
-    }
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='projector'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec("ALTER TABLE vm_models ADD COLUMN projector TEXT", [])?;
-    }
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='image'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec(
-            "ALTER TABLE vm_models ADD COLUMN image TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if db
-        .query_one(
-            "SELECT 1 FROM pragma_table_info('vm_models') WHERE name='monitoring'",
-            [],
-        )?
-        .is_none()
-    {
-        db.exec(
-            "ALTER TABLE vm_models ADD COLUMN monitoring INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
+    // Columns added after the first release, oldest first.
     for (name, kind) in [
+        ("revision", "TEXT NOT NULL DEFAULT ''"),
+        ("gated", "INTEGER NOT NULL DEFAULT 0"),
+        ("task", "TEXT NOT NULL DEFAULT 'chat'"),
+        ("projector", "TEXT"),
+        ("image", "TEXT NOT NULL DEFAULT ''"),
+        ("monitoring", "INTEGER NOT NULL DEFAULT 0"),
         // Seconds a VM may run before Google stops it. Zero means no limit.
         ("max_run", "INTEGER NOT NULL DEFAULT 0"),
         ("started", "TEXT NOT NULL DEFAULT ''"),
@@ -881,9 +834,9 @@ async fn provision(st: &Shared, row: &Value) -> ApiResult<()> {
 
 // Only gcloud can open the forward. Never accept a provider URL from a VM or browser.
 async fn forward(st: &Shared, row: &Value) -> ApiResult<u16> {
-    let id = s(row, "id");
-    let mut tunnels = st.tunnels.lock().await;
-    if let Some((child, port)) = tunnels.get_mut(id)
+    let slot = st.tunnels.slot(s(row, "id"));
+    let mut tunnel = slot.lock().await;
+    if let Some((child, port)) = tunnel.as_mut()
         && matches!(child.try_wait(), Ok(None))
     {
         return Ok(*port);
@@ -913,7 +866,7 @@ async fn forward(st: &Shared, row: &Value) -> ApiResult<u16> {
             break;
         }
         if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            tunnels.insert(id.into(), (child, addr.port()));
+            *tunnel = Some((child, addr.port()));
             return Ok(addr.port());
         }
         sleep(Duration::from_millis(250)).await;
@@ -1152,7 +1105,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         )?;
     }
     if action == "delete" {
-        st.tunnels.lock().await.remove(id);
+        st.tunnels.close(id);
         if vm.is_some() {
             run(
                 row,
@@ -1230,7 +1183,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         vm.ok_or_else(|| bad("VM tidak ditemukan. Hapus catatan untuk membersihkan aturan IAP."))?;
     let state = s(&vm, "status");
     if action == "stop" && !matches!(state, "TERMINATED" | "STOPPING") {
-        st.tunnels.lock().await.remove(id);
+        st.tunnels.close(id);
         run(row, &["compute", "instances", "stop", name, &zone]).await?;
         return progress(
             db,
@@ -1298,7 +1251,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         )?;
     }
     if state != "RUNNING" {
-        st.tunnels.lock().await.remove(id);
+        st.tunnels.close(id);
         return match state {
             "TERMINATED" => {
                 // Keep telling why the last start failed.
@@ -1387,7 +1340,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
                 .send()
                 .await;
             if !sent.is_ok_and(|r| r.status().is_success()) {
-                st.tunnels.lock().await.remove(id);
+                st.tunnels.close(id);
                 return progress(
                     db,
                     row,
@@ -1433,7 +1386,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
             if found {
                 progress(db, row, "watch", "ready", "Terhubung melalui IAP.", 45.0)
             } else {
-                st.tunnels.lock().await.remove(id);
+                st.tunnels.close(id);
                 Err(unavailable(
                     "Model terpasang tetapi koneksi inferensi IAP belum siap. Coba lagi.",
                 ))
@@ -1480,12 +1433,18 @@ pub fn init(st: &Shared) -> rusqlite::Result<()> {
 }
 async fn worker(st: Shared) {
     let mut tasks = tokio::task::JoinSet::new();
-    let mut busy = std::collections::HashSet::new();
+    // VMs being checked, by task. A task that panics must release its VM too.
+    let mut busy = HashMap::new();
     loop {
-        while let Some(result) = tasks.try_join_next() {
-            if let Ok(id) = result {
-                busy.remove(&id);
-            }
+        while let Some(result) = tasks.try_join_next_with_id() {
+            let task = match result {
+                Ok((task, ())) => task,
+                Err(e) => {
+                    tracing::error!("VM check: {e}");
+                    e.id()
+                }
+            };
+            busy.remove(&task);
         }
         if let Ok((project, account)) = identity(&st).await {
             // Failed VMs are still observed, but only the user repeats a failed action.
@@ -1501,21 +1460,21 @@ async fn worker(st: Shared) {
                             break;
                         }
                         let id = s(&row, "id").to_owned();
-                        if !busy.insert(id.clone()) {
+                        if busy.values().any(|other| *other == id) {
                             continue;
                         }
-                        let st = st.clone();
-                        tasks.spawn(async move {
+                        let (st, vm) = (st.clone(), id.clone());
+                        let task = tasks.spawn(async move {
                             if let Err(e) = step(&st, &row).await {
                                 if !answering(&st, &id) {
-                                    st.tunnels.lock().await.remove(&id);
+                                    st.tunnels.close(&id);
                                 }
                                 if let Err(e) = settle(&st.db, &row, &e) {
                                     tracing::warn!("VM status: {}", e.1);
                                 }
                             }
-                            id
                         });
+                        busy.insert(task.id(), vm);
                     }
                 }
                 Err(e) => tracing::warn!("VM queue: {e}"),
@@ -1561,6 +1520,19 @@ mod tests {
         assert!(public.get("secret").is_none() && public.get("account").is_none());
         let row = lookup(&db, s(&public, "id")).unwrap();
         (db, row)
+    }
+    #[tokio::test]
+    async fn a_slow_tunnel_does_not_hold_up_other_vms() {
+        let tunnels = Tunnels::default();
+        let slow = tunnels.slot("slow");
+        let opening = slow.lock().await;
+        assert!(tunnels.slot("other").try_lock().is_ok());
+        // Two requests for one VM still share a single tunnel.
+        assert!(tunnels.slot("slow").try_lock().is_err());
+        // Stopping the VM does not wait for the tunnel either, and starts fresh.
+        tunnels.close("slow");
+        assert!(tunnels.slot("slow").try_lock().is_ok());
+        drop(opening);
     }
     #[test]
     fn speech_deployments_accept_pcm_and_do_not_publish_chat_providers() {

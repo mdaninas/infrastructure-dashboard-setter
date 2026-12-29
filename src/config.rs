@@ -1,6 +1,6 @@
 //! Konfigurasi dari environment variable (file .env dibaca otomatis bila ada).
 
-use std::{env, fs, net::{IpAddr, SocketAddr}, path::PathBuf};
+use std::{env, fs, io::{self, Write}, net::{IpAddr, SocketAddr}, path::{Path, PathBuf}};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -56,8 +56,31 @@ fn n(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
+/// The key that protects stored credentials. A new one is made only when there is none yet,
+/// because replacing it makes everything encrypted with the old key unreadable.
+fn stored_key(file: &Path) -> io::Result<String> {
+    match fs::read_to_string(file) {
+        Ok(key) if !key.trim().is_empty() => return Ok(key.trim().to_string()),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let key = hex::encode(rand::random::<[u8; 32]>());
+    // Written next to it first, so a full disk or a crash cannot leave half a key.
+    let draft = file.with_extension("new");
+    let _ = fs::remove_file(&draft);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(&draft)?;
+    out.write_all(key.as_bytes())?;
+    out.sync_all()?;
+    fs::rename(&draft, file)?;
+    Ok(key)
+}
+
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let _ = dotenvy::dotenv();
         let data_dir = PathBuf::from(s("DATA_DIR", "./data"));
         // A new folder is private. An existing one can be shared, so it keeps its mode.
@@ -65,28 +88,21 @@ impl Config {
         folder.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.create(&data_dir).expect("tidak bisa membuat DATA_DIR");
+        folder
+            .create(&data_dir)
+            .map_err(|e| format!("Folder data {} tidak bisa dibuat: {e}", data_dir.display()))?;
 
         // Secret untuk tanda tangan cookie: dari env, atau dibuat sekali lalu disimpan.
         let mut secret_key = s("SECRET_KEY", "");
         if secret_key.is_empty() {
-            let f = data_dir.join(".secret_key");
-            secret_key = match fs::read_to_string(&f) {
-                Ok(k) if !k.trim().is_empty() => k.trim().to_string(),
-                _ => {
-                    let k = hex::encode(rand::random::<[u8; 32]>());
-                    let _ = fs::write(&f, &k);
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = fs::set_permissions(&f, fs::Permissions::from_mode(0o600));
-                    }
-                    k
-                }
-            };
+            let file = data_dir.join(".secret_key");
+            secret_key = stored_key(&file).map_err(|e| {
+                format!("Kunci {} tidak bisa dibaca atau disimpan: {e}. Perbaiki berkas itu atau kembalikan \
+                         dari cadangan. Tanpa kunci yang sama, API key yang tersimpan tidak bisa dibuka.", file.display())
+            })?;
         }
 
-        Config {
+        Ok(Config {
             app_name: s("APP_NAME", "LMV"),
             bind: s("BIND", "127.0.0.1:8080"),
             published_on: s("PUBLISHED_ON", ""),
@@ -113,7 +129,7 @@ impl Config {
             gcp_fake: b("GCP_FAKE", false),
             starter_url: s("STARTER_URL", ""),
             auto_stop_default_min: n("AUTO_STOP_DEFAULT_MIN", 60),
-        }
+        })
     }
 
     /// True when only this machine can reach the dashboard.
@@ -127,5 +143,32 @@ impl Config {
 
     pub fn auth_enabled(&self) -> bool {
         !self.app_password.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_key_is_never_replaced() {
+        let dir = env::temp_dir().join(format!("llmd-key-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join(".secret_key");
+        let key = stored_key(&file).unwrap();
+        assert_eq!(key.len(), 64);
+        assert_eq!(stored_key(&file).unwrap(), key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let damaged = [0xff, 0xfe, 0x00];
+        fs::write(&file, damaged).unwrap();
+        assert!(stored_key(&file).is_err());
+        assert_eq!(fs::read(&file).unwrap(), damaged);
+        // A key that cannot be saved would be lost at the next start.
+        assert!(stored_key(&dir.join("missing").join(".secret_key")).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env,
     error::Error,
     net::{IpAddr, SocketAddr},
@@ -28,9 +28,12 @@ const METADATA_TOKEN: &str =
 
 const FAIL_WINDOW: Duration = Duration::from_secs(600);
 const MAX_FAILS: usize = 10;
+/// All addresses together, against guesses spread over many of them.
+const MAX_FAILS_TOTAL: usize = 100;
+const MIN_PASSWORD: usize = 12;
 
 struct App {
-    fails: Mutex<HashMap<String, VecDeque<Instant>>>,
+    logins: Mutex<LoginGuard>,
     password_hash: [u8; 32],
     dashboard: Url,
     instance: String,
@@ -73,28 +76,65 @@ fn client_key(app: &App, peer: SocketAddr, headers: &HeaderMap) -> String {
     }
 }
 
+#[derive(Default)]
+struct LoginGuard {
+    fails: HashMap<String, VecDeque<Instant>>,
+    /// Addresses that signed in before.
+    known: HashSet<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Attempt {
+    Accepted,
+    Wrong,
+    Blocked,
+}
+
+impl LoginGuard {
+    fn attempt(&mut self, client: &str, valid: bool, now: Instant) -> Attempt {
+        self.fails.retain(|_, q| {
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= FAIL_WINDOW)
+            {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let own = self.fails.get(client).map_or(0, VecDeque::len);
+        let total: usize = self.fails.values().map(VecDeque::len).sum();
+        // The owner's address stays usable while others are guessing.
+        if own >= MAX_FAILS || (total >= MAX_FAILS_TOTAL && !self.known.contains(client)) {
+            return Attempt::Blocked;
+        }
+        if !valid {
+            self.fails.entry(client.into()).or_default().push_back(now);
+            return Attempt::Wrong;
+        }
+        self.fails.remove(client);
+        if self.known.len() < 1000 {
+            self.known.insert(client.into());
+        }
+        Attempt::Accepted
+    }
+}
+
 fn authorize(app: &App, client: String, input: &Input) -> Result<(), ApiError> {
     let hash: [u8; 32] = Sha256::digest(input.password.as_bytes()).into();
     let valid = bool::from(hash.ct_eq(&app.password_hash));
-    let mut fails = app.fails.lock().unwrap();
-    fails.retain(|_, q| q.back().is_some_and(|last| last.elapsed() < FAIL_WINDOW));
-    if let Some(q) = fails.get_mut(&client) {
-        while q.front().is_some_and(|t| t.elapsed() >= FAIL_WINDOW) {
-            q.pop_front();
-        }
-        if q.len() >= MAX_FAILS {
-            return Err(error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Terlalu banyak percobaan. Coba lagi dalam 10 menit.",
-            ));
-        }
+    let attempt = app
+        .logins
+        .lock()
+        .unwrap()
+        .attempt(&client, valid, Instant::now());
+    match attempt {
+        Attempt::Accepted => Ok(()),
+        Attempt::Wrong => Err(error(StatusCode::UNAUTHORIZED, "Kata sandi salah.")),
+        Attempt::Blocked => Err(error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Terlalu banyak percobaan. Coba lagi dalam 10 menit.",
+        )),
     }
-    if valid {
-        fails.remove(&client);
-        return Ok(());
-    }
-    fails.entry(client).or_default().push_back(Instant::now());
-    Err(error(StatusCode::UNAUTHORIZED, "Kata sandi salah."))
 }
 
 async fn security_headers(mut response: Response) -> Response {
@@ -265,10 +305,20 @@ fn required(key: &str) -> Result<String, String> {
         .ok_or_else(|| format!("Isi {key} untuk menjalankan Starter."))
 }
 
+/// The sign-in page is public, so a short password is not enough.
+fn strong(password: &str) -> Result<(), String> {
+    if password.trim().chars().count() < MIN_PASSWORD {
+        return Err(format!("STARTER_PASSWORD minimal {MIN_PASSWORD} karakter."));
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let fake = env::var("GCP_FAKE").is_ok_and(|s| s == "1");
-    let password_hash = Sha256::digest(required("STARTER_PASSWORD")?.as_bytes()).into();
+    let password = required("STARTER_PASSWORD")?;
+    strong(&password)?;
+    let password_hash = Sha256::digest(password.as_bytes()).into();
     let dashboard = Url::parse(&required("DASHBOARD_URL")?)?;
     let local = matches!(
         dashboard.host_str(),
@@ -301,7 +351,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .pop_if_empty()
         .extend(["projects", &project, "zones", &zone, "instances", &instance]);
     let app = Arc::new(App {
-        fails: Mutex::default(),
+        logins: Mutex::default(),
         password_hash,
         dashboard,
         instance,
@@ -344,4 +394,102 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App {
+            logins: Mutex::default(),
+            password_hash: Sha256::digest(b"correct horse battery").into(),
+            dashboard: Url::parse("https://llm.example.org").unwrap(),
+            instance: "vm".into(),
+            zone: "zone".into(),
+            instance_url: String::new(),
+            simulated_power: None,
+            client: Client::new(),
+            metadata: Client::new(),
+        }
+    }
+
+    fn input(password: &str) -> Input {
+        Input {
+            password: password.into(),
+            confirm: String::new(),
+        }
+    }
+
+    #[test]
+    fn short_passwords_are_refused() {
+        assert!(strong("elevenchars").is_err());
+        assert!(strong("   short    ").is_err());
+        assert!(strong("twelve chars").is_ok());
+    }
+
+    #[test]
+    fn one_address_is_blocked_after_ten_wrong_passwords() {
+        let app = app();
+        let code = |client: &str, password| {
+            authorize(&app, client.into(), &input(password)).map_err(|e| e.0)
+        };
+        for _ in 0..MAX_FAILS {
+            assert_eq!(code("a", "wrong"), Err(StatusCode::UNAUTHORIZED));
+        }
+        let blocked = Err(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(code("a", "correct horse battery"), blocked);
+        assert_eq!(code("b", "correct horse battery"), Ok(()));
+    }
+
+    #[test]
+    fn guesses_from_many_addresses_are_limited_together() {
+        let mut guard = LoginGuard::default();
+        let now = Instant::now();
+        assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
+        for i in 0..MAX_FAILS_TOTAL {
+            assert_eq!(guard.attempt(&i.to_string(), false, now), Attempt::Wrong);
+        }
+        assert_eq!(guard.attempt("new", true, now), Attempt::Blocked);
+        assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
+        assert_eq!(
+            guard.attempt("new", true, now + FAIL_WINDOW),
+            Attempt::Accepted
+        );
+    }
+
+    #[test]
+    fn only_the_last_forwarded_address_counts() {
+        let peer = "10.0.0.1:5000".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "1.2.3.4, 203.0.113.9".parse().unwrap(),
+        );
+        assert_eq!(client_key(&app(), peer, &headers), "203.0.113.9");
+        assert_eq!(client_key(&app(), peer, &HeaderMap::new()), "10.0.0.1");
+    }
+
+    #[tokio::test]
+    async fn stopping_needs_a_confirmation() {
+        let mut app = app();
+        app.simulated_power = Some(AtomicBool::new(true));
+        let app = Arc::new(app);
+        let mut request = input("correct horse battery");
+        let refused = change_power(app.clone(), "a".into(), request, "stop").await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST);
+        request = input("correct horse battery");
+        request.confirm = "STOP".into();
+        assert!(
+            change_power(app.clone(), "a".into(), request, "stop")
+                .await
+                .is_ok()
+        );
+        assert!(
+            !app.simulated_power
+                .as_ref()
+                .unwrap()
+                .load(Ordering::Relaxed)
+        );
+    }
 }

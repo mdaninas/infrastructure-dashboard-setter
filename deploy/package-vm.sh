@@ -18,13 +18,14 @@ chmod +x "$dir/init.sh" "$dir/deploy/gcp/setup-vm.sh"
 
 # Gunakan tag terpisah supaya docker load tidak mengubah tag Caddy milik aplikasi lain.
 proxy="llm-dashboard-caddy:${image##*:}"
-docker image tag caddy:2-alpine "$proxy"
+caddy=$(sed -n 's/^    image: \(caddy:.*\)$/\1/p' docker-compose.yml)
+docker image tag "$caddy" "$proxy"
 for ref in "$image" "$proxy"; do
     [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref") == linux/amd64 ]] ||
         { echo "Image $ref harus linux/amd64." >&2; exit 1; }
 done
 sed -e "s|^    build: \\.$|    image: $image|" \
-    -e "s|^    image: caddy:2-alpine$|    image: $proxy|" \
+    -e "s|^    image: $caddy\$|    image: $proxy|" \
     docker-compose.yml > "$dir/docker-compose.yml"
 images=$(APP_PASSWORD=verify docker compose --env-file "$dir/.env.example" -f "$dir/docker-compose.yml" config --images)
 [[ $(printf '%s\n' "$images" | sort) == "$(printf '%s\n' "$image" "$proxy" | sort)" ]] ||
