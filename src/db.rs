@@ -1,6 +1,9 @@
 //! SQLite: percakapan, provider, dan setting. Tabel metrik, arena, dan batch dari rilis lama dibiarkan apa adanya.
 
-use rusqlite::{Connection, Params, types::{Value as SqlValue, ValueRef}};
+use rusqlite::{
+    Connection, Params,
+    types::{Value as SqlValue, ValueRef},
+};
 use serde_json::{Map, Value};
 use std::{path::Path, sync::Mutex};
 
@@ -80,7 +83,11 @@ fn row_to_json(row: &rusqlite::Row, names: &[String]) -> rusqlite::Result<Value>
 #[cfg(unix)]
 fn keep_private(path: &Path) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let _ = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path);
+    let _ = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path);
     for suffix in ["", "-wal", "-shm"] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
@@ -195,32 +202,45 @@ pub fn rows<P: Params>(conn: &Connection, sql: &str, params: P) -> rusqlite::Res
 
 pub fn insert_missing(conn: &Connection, table: &str, row: &Value) -> rusqlite::Result<Outcome> {
     let mut stmt = conn.prepare_cached("SELECT name FROM pragma_table_info(?1)")?;
-    let names: Vec<String> = stmt.query_map([table], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let names: Vec<String> = stmt
+        .query_map([table], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut columns = Vec::new();
     let mut values = Vec::new();
     for name in names {
         values.push(match &row[&name] {
             Value::String(s) => SqlValue::Text(s.clone()),
-            Value::Number(n) => n.as_i64().map(SqlValue::Integer)
+            Value::Number(n) => n
+                .as_i64()
+                .map(SqlValue::Integer)
                 .unwrap_or_else(|| SqlValue::Real(n.as_f64().unwrap_or_default())),
             _ => continue,
         });
         columns.push(name);
     }
     let marks = vec!["?"; columns.len()].join(",");
-    let sql = format!("INSERT OR IGNORE INTO {table}({}) VALUES({marks})", columns.join(","));
-    let count = conn.prepare_cached(&sql)?.execute(rusqlite::params_from_iter(values))?;
-    Ok(if count > 0 { Outcome::Added } else { Outcome::Kept })
+    let sql = format!(
+        "INSERT OR IGNORE INTO {table}({}) VALUES({marks})",
+        columns.join(",")
+    );
+    let count = conn
+        .prepare_cached(&sql)?
+        .execute(rusqlite::params_from_iter(values))?;
+    Ok(if count > 0 {
+        Outcome::Added
+    } else {
+        Outcome::Kept
+    })
 }
 
 /// Ubah kolom TEXT berisi JSON menjadi nilai JSON asli (untuk respons API).
 pub fn parse_json_fields(v: &mut Value, fields: &[&str]) {
     if let Some(obj) = v.as_object_mut() {
         for f in fields {
-            if let Some(Value::String(s)) = obj.get(*f) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(s) {
-                    obj.insert((*f).to_string(), parsed);
-                }
+            if let Some(Value::String(s)) = obj.get(*f)
+                && let Ok(parsed) = serde_json::from_str::<Value>(s)
+            {
+                obj.insert((*f).to_string(), parsed);
             }
         }
     }
@@ -246,17 +266,24 @@ mod tests {
         // A database from an older release keeps deleted rows in free space.
         {
             let db = Db::open(&path).unwrap();
-            db.0.lock().unwrap().execute_batch("PRAGMA secure_delete=OFF").unwrap();
-            db.exec(insert, ["old", &"legacy-private ".repeat(2000)]).unwrap();
-            db.exec("DELETE FROM conversations WHERE id='old'", []).unwrap();
+            db.0.lock()
+                .unwrap()
+                .execute_batch("PRAGMA secure_delete=OFF")
+                .unwrap();
+            db.exec(insert, ["old", &"legacy-private ".repeat(2000)])
+                .unwrap();
+            db.exec("DELETE FROM conversations WHERE id='old'", [])
+                .unwrap();
             assert!(on_disk(&folder, "legacy-private"));
         }
         let db = Db::open(&path).unwrap();
         db.scrub_once().unwrap();
         assert!(!on_disk(&folder, "legacy-private"));
-        db.exec(insert, ["new", &"fresh-private ".repeat(2000)]).unwrap();
+        db.exec(insert, ["new", &"fresh-private ".repeat(2000)])
+            .unwrap();
         assert!(on_disk(&folder, "fresh-private"));
-        db.exec("DELETE FROM conversations WHERE id='new'", []).unwrap();
+        db.exec("DELETE FROM conversations WHERE id='new'", [])
+            .unwrap();
         assert!(!on_disk(&folder, "fresh-private"));
         drop(db);
         std::fs::remove_dir_all(folder).unwrap();
@@ -274,7 +301,10 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let db = Db::open(&path).unwrap();
         db.set_setting("a", &Value::Null).unwrap();
-        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap()).collect();
+        let files: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|f| f.unwrap())
+            .collect();
         assert!(files.len() > 1);
         for file in files {
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);

@@ -127,7 +127,7 @@ fn choices(weights: f64, ram: u32, vram: u32, gguf: bool) -> Vec<Choice> {
                 let enough = if capacity == 0 {
                     gguf && mem >= ram && (cpu >= 4 || weights <= 3.0)
                 } else {
-                    capacity >= vram + 1 && mem >= ram && (gguf || capacity >= 24)
+                    capacity > vram && mem >= ram && (gguf || capacity >= 24)
                 };
                 if !enough || zones.is_empty() {
                     return;

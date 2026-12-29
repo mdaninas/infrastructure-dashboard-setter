@@ -641,7 +641,10 @@ mod tests {
                 assert!(uri.query().is_none());
                 match body.as_str() {
                     "token=a%2Fb" => (StatusCode::OK, Json(json!({}))),
-                    "token=gone" => (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid_token"}))),
+                    "token=gone" => (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error":"invalid_token"})),
+                    ),
                     _ => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
                 }
             }),

@@ -1,6 +1,11 @@
 //! Konfigurasi dari environment variable (file .env dibaca otomatis bila ada).
 
-use std::{env, fs, io::{self, Write}, net::{IpAddr, SocketAddr}, path::{Path, PathBuf}};
+use std::{
+    env, fs,
+    io::{self, Write},
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -161,7 +166,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let damaged = [0xff, 0xfe, 0x00];
         fs::write(&file, damaged).unwrap();

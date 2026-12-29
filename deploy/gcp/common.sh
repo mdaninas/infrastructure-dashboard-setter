@@ -3,6 +3,7 @@
 : "${GCP_PROJECT:?Isi GCP_PROJECT dengan project ID}"
 GCP_ZONE=${GCP_ZONE:-asia-southeast2-a}
 GCP_INSTANCE=${GCP_INSTANCE:-llm-dashboard-vm}
+# shellcheck disable=SC2034 # Used by the scripts that load this file.
 GCP_REGION=${GCP_ZONE%-*}
 POWER_ROLE="projects/$GCP_PROJECT/roles/vmPowerOperator"
 

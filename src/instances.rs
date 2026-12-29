@@ -78,7 +78,12 @@ fn summarize(vm: &Value) -> ApiResult<Value> {
     }))
 }
 
-async fn read_all(http: &reqwest::Client, compute: &str, project: &str, access: &str) -> ApiResult<Vec<Value>> {
+async fn read_all(
+    http: &reqwest::Client,
+    compute: &str,
+    project: &str,
+    access: &str,
+) -> ApiResult<Vec<Value>> {
     let mut url = reqwest::Url::parse(&format!(
         "{compute}/projects/{project}/aggregated/instances"
     ))
@@ -121,10 +126,10 @@ pub async fn list(
     State(st): State<Shared>,
     Query(query): Query<Inventory>,
 ) -> ApiResult<Json<Value>> {
-    if let Some(ref p) = query.project {
-        if !cloud_projects::valid_project(p) {
-            return Err(bad("Project ID Google Cloud tidak valid."));
-        }
+    if let Some(ref p) = query.project
+        && !cloud_projects::valid_project(p)
+    {
+        return Err(bad("Project ID Google Cloud tidak valid."));
     }
     let (project, source, mut instances) = if let Some(project) = shell_project() {
         if !st.cfg.auth_enabled() {
@@ -205,7 +210,9 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let rows = read_all(&http, &base, "demo-project", "fake").await.unwrap();
+        let rows = read_all(&http, &base, "demo-project", "fake")
+            .await
+            .unwrap();
         let names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["first", "second"]);
     }

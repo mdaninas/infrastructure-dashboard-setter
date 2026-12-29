@@ -198,7 +198,7 @@ if [[ -n "$projector" ]]; then
   fi
   stage=starting
   report "$stage"
-  for i in {1..120}; do
+  for _ in {1..120}; do
     if curl -fsS --max-time 5 http://127.0.0.1:11434/health >/dev/null; then
       stage=vision
       python3 - "$model" <<'VISION'
@@ -246,7 +246,7 @@ ADAPTER
   fi
   stage=starting
   report "$stage"
-  for i in {1..120}; do
+  for _ in {1..120}; do
     if curl -fsS --max-time 5 http://127.0.0.1:11434/health >/dev/null; then
       report ready
       exit 0
@@ -262,7 +262,7 @@ if ! docker container inspect llmd >/dev/null 2>&1; then
 else
   docker start llmd
 fi
-for i in {1..60}; do
+for _ in {1..60}; do
   curl -fsS http://127.0.0.1:11434/api/version >/dev/null && break
   sleep 2
 done

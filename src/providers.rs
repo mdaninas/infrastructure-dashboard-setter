@@ -6,9 +6,9 @@
 
 use crate::{Shared, cloud_oauth, db};
 use futures_util::StreamExt;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv6Addr, SocketAddr},
@@ -99,7 +99,9 @@ fn open_field(secret: &str, id: &str, field: &str, stored: &str) -> String {
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .unwrap_or_else(|| {
-            tracing::error!("Kredensial provider {id} tidak dapat dibuka. Periksa SECRET_KEY atau isi ulang.");
+            tracing::error!(
+                "Kredensial provider {id} tidak dapat dibuka. Periksa SECRET_KEY atau isi ulang."
+            );
             String::new()
         })
 }
@@ -113,7 +115,12 @@ fn seal_credentials(secret: &str, p: &Provider) -> crate::ApiResult<(String, Str
     let headers = if p.extra_headers.is_empty() {
         "{}".into()
     } else {
-        seal_field(secret, &p.id, "extra_headers", &json!(p.extra_headers).to_string())?
+        seal_field(
+            secret,
+            &p.id,
+            "extra_headers",
+            &json!(p.extra_headers).to_string(),
+        )?
     };
     Ok((key, headers))
 }
@@ -131,11 +138,19 @@ pub fn protect_stored_data(db: &db::Db, secret: &str) -> crate::ApiResult<()> {
         }
         let id = stored("id");
         let sealed = |plain: bool, field: &str, value: String| {
-            if plain { seal_field(secret, &id, field, &value) } else { Ok(value) }
+            if plain {
+                seal_field(secret, &id, field, &value)
+            } else {
+                Ok(value)
+            }
         };
         db.exec(
             "UPDATE providers SET api_key=?1, extra_headers=?2 WHERE id=?3",
-            [sealed(plain_key, "api_key", key)?, sealed(plain_headers, "extra_headers", headers)?, id.clone()],
+            [
+                sealed(plain_key, "api_key", key)?,
+                sealed(plain_headers, "extra_headers", headers)?,
+                id.clone(),
+            ],
         )?;
     }
     // The metrics log of older releases kept a copy of the system prompt.
@@ -169,7 +184,13 @@ fn from_row(r: &Value, secret: &str) -> Provider {
             .collect(),
         enabled: i("enabled"),
         use_stream_usage: i("use_stream_usage"),
-        extra_headers: serde_json::from_str(&open_field(secret, &s("id"), "extra_headers", &s("extra_headers"))).unwrap_or_default(),
+        extra_headers: serde_json::from_str(&open_field(
+            secret,
+            &s("id"),
+            "extra_headers",
+            &s("extra_headers"),
+        ))
+        .unwrap_or_default(),
         builtin: i("builtin"),
     }
 }
@@ -205,7 +226,9 @@ impl Provider {
             return Err(crate::bad(MISSING_KEY));
         }
         if self.is_managed() && !self.models.iter().any(|m| m == model) {
-            return Err(crate::bad("Pilih model yang telah di-deploy pada layanan ini."));
+            return Err(crate::bad(
+                "Pilih model yang telah di-deploy pada layanan ini.",
+            ));
         }
         Ok(())
     }
@@ -259,7 +282,10 @@ impl Provider {
     ) -> Result<reqwest::RequestBuilder, String> {
         if self.is_managed() {
             if !crate::auth::cloud_access_enabled(st) {
-                return Err("Aktifkan login dashboard sebelum memakai model Cloud Run dari jaringan.".into());
+                return Err(
+                    "Aktifkan login dashboard sebelum memakai model Cloud Run dari jaringan."
+                        .into(),
+                );
             }
             if let Some(id) = self.id.strip_prefix("gcp-vm-") {
                 return crate::compute::request(st, id, method, path).await;
@@ -268,9 +294,13 @@ impl Provider {
                 .map_err(|e| e.1)?
                 .ok_or("Deployment Cloud Run belum siap.")?;
             let token = crate::cloud_auth::identity_token(st, &origin).await?;
-            return Ok(st.http.request(method, format!("{origin}/v1{path}")).bearer_auth(token));
+            return Ok(st
+                .http
+                .request(method, format!("{origin}/v1{path}"))
+                .bearer_auth(token));
         }
-        let url = reqwest::Url::parse(&self.url(path)).map_err(|_| "Base URL provider tidak valid".to_string())?;
+        let url = reqwest::Url::parse(&self.url(path))
+            .map_err(|_| "Base URL provider tidak valid".to_string())?;
         if blocked_url(&url) {
             return Err("Alamat server model tidak diizinkan".into());
         }
@@ -394,7 +424,11 @@ pub async fn fetch_models(st: &Shared, p: &Provider) -> Value {
         Err(message) => return json!({"models":p.models,"remote_count":0,"error":message}),
     };
     let res = request
-        .timeout(std::time::Duration::from_secs(if p.is_managed() { 300 } else { 20 }))
+        .timeout(std::time::Duration::from_secs(if p.is_managed() {
+            300
+        } else {
+            20
+        }))
         .send()
         .await;
     match res {
@@ -578,7 +612,10 @@ pub async fn stream_chat(
     let upstream = async {
         'attempts: for attempt in 0..2 {
             let body = build_body(model, messages, params, stream_usage);
-            let request = match p.request(st, reqwest::Method::POST, "/chat/completions").await {
+            let request = match p
+                .request(st, reqwest::Method::POST, "/chat/completions")
+                .await
+            {
                 Ok(request) => request,
                 Err(message) => {
                     status = "error";
@@ -586,11 +623,7 @@ pub async fn stream_chat(
                     break;
                 }
             };
-            let resp = request
-                .timeout(CHAT_LIMIT)
-                .json(&body)
-                .send()
-                .await;
+            let resp = request.timeout(CHAT_LIMIT).json(&body).send().await;
             let r = match resp {
                 Ok(r) => r,
                 Err(e) => {
@@ -845,11 +878,30 @@ mod tests {
 
     #[test]
     fn metadata_addresses_are_blocked_in_every_spelling() {
-        for host in ["169.254.169.254", "0xa9fea9fe", "2852039166", "[::ffff:169.254.169.254]", "[fd20:ce::254]", "[fe80::1]"] {
-            assert!(blocked_url(&reqwest::Url::parse(&format!("http://{host}/v1")).unwrap()), "{host}");
+        for host in [
+            "169.254.169.254",
+            "0xa9fea9fe",
+            "2852039166",
+            "[::ffff:169.254.169.254]",
+            "[fd20:ce::254]",
+            "[fe80::1]",
+        ] {
+            assert!(
+                blocked_url(&reqwest::Url::parse(&format!("http://{host}/v1")).unwrap()),
+                "{host}"
+            );
         }
-        for host in ["127.0.0.1:8000", "10.0.0.5", "192.168.1.4", "[::1]", "model.example.org"] {
-            assert!(!blocked_url(&reqwest::Url::parse(&format!("http://{host}/v1")).unwrap()), "{host}");
+        for host in [
+            "127.0.0.1:8000",
+            "10.0.0.5",
+            "192.168.1.4",
+            "[::1]",
+            "model.example.org",
+        ] {
+            assert!(
+                !blocked_url(&reqwest::Url::parse(&format!("http://{host}/v1")).unwrap()),
+                "{host}"
+            );
         }
     }
 
@@ -878,17 +930,31 @@ mod tests {
         )
         .unwrap();
         protect_stored_data(&db, "secret").unwrap();
-        db.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,params TEXT)", []).unwrap();
-        db.exec(r#"INSERT INTO runs(id,params) VALUES('r','{"system":"private-prompt","top_p":1}')"#, []).unwrap();
+        db.exec("CREATE TABLE runs(id TEXT PRIMARY KEY,params TEXT)", [])
+            .unwrap();
+        db.exec(
+            r#"INSERT INTO runs(id,params) VALUES('r','{"system":"private-prompt","top_p":1}')"#,
+            [],
+        )
+        .unwrap();
         protect_stored_data(&db, "secret").unwrap();
         let first = db.query("SELECT * FROM providers ORDER BY id", []).unwrap();
         assert!(!json!(first).to_string().contains("private"));
         let p = from_row(&first[0], "secret");
-        assert_eq!((p.api_key.as_str(), p.extra_headers["X-Token"].as_str()), ("private-key", "private-header"));
+        assert_eq!(
+            (p.api_key.as_str(), p.extra_headers["X-Token"].as_str()),
+            ("private-key", "private-header")
+        );
         assert!(from_row(&first[0], "other").api_key.is_empty());
         assert!(from_row(&first[1], "secret").api_key.is_empty());
-        assert_eq!(db.query("SELECT params FROM runs", []).unwrap()[0]["params"], r#"{"top_p":1}"#);
+        assert_eq!(
+            db.query("SELECT params FROM runs", []).unwrap()[0]["params"],
+            r#"{"top_p":1}"#
+        );
         protect_stored_data(&db, "secret").unwrap();
-        assert_eq!(db.query("SELECT * FROM providers ORDER BY id", []).unwrap(), first);
+        assert_eq!(
+            db.query("SELECT * FROM providers ORDER BY id", []).unwrap(),
+            first
+        );
     }
 }

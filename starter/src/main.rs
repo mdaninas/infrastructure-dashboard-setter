@@ -462,10 +462,7 @@ mod tests {
     fn only_the_last_forwarded_address_counts() {
         let peer = "10.0.0.1:5000".parse().unwrap();
         let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-forwarded-for",
-            "1.2.3.4, 203.0.113.9".parse().unwrap(),
-        );
+        headers.insert("x-forwarded-for", "1.2.3.4, 203.0.113.9".parse().unwrap());
         assert_eq!(client_key(&app(), peer, &headers), "203.0.113.9");
         assert_eq!(client_key(&app(), peer, &HeaderMap::new()), "10.0.0.1");
     }

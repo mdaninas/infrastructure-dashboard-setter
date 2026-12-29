@@ -150,7 +150,9 @@ fn valid(input: &CreateInput) -> ApiResult<()> {
 /// Google Cloud knows a deployment by the owner label of the dashboard that created it.
 /// A dashboard without deployments takes the owner of the backup.
 pub(crate) fn adopt(conn: &rusqlite::Connection, owner: &Value) -> rusqlite::Result<bool> {
-    let valid = owner.as_str().is_some_and(|o| o.len() == 16 && o.bytes().all(|b| b.is_ascii_hexdigit()));
+    let valid = owner
+        .as_str()
+        .is_some_and(|o| o.len() == 16 && o.bytes().all(|b| b.is_ascii_hexdigit()));
     if valid {
         conn.execute(
             "UPDATE settings SET value=? WHERE key='cloud_owner' AND NOT EXISTS(SELECT 1 FROM cloud_models)",
@@ -166,7 +168,10 @@ pub(crate) fn adopt(conn: &rusqlite::Connection, owner: &Value) -> rusqlite::Res
 
 /// Adds a deployment from a backup. With a uid, the worker checks the service and never
 /// creates it again.
-pub(crate) fn restore(conn: &rusqlite::Connection, mut row: Value) -> rusqlite::Result<db::Outcome> {
+pub(crate) fn restore(
+    conn: &rusqlite::Connection,
+    mut row: Value,
+) -> rusqlite::Result<db::Outcome> {
     let field = |key| text(&row, key).to_owned();
     let input = CreateInput {
         project: field("project"),
@@ -302,8 +307,12 @@ struct GoogleError {
 }
 impl GoogleError {
     fn awaiting_activation(&self, row: &Value) -> bool {
-        self.service_disabled && row["status"] == "creating" && text(row, "uid").is_empty()
-            && row["created_at"].as_f64().is_some_and(|t| db::now() - t < 120.0)
+        self.service_disabled
+            && row["status"] == "creating"
+            && text(row, "uid").is_empty()
+            && row["created_at"]
+                .as_f64()
+                .is_some_and(|t| db::now() - t < 120.0)
     }
 
     fn retry_on_next_check(&self, row: &Value) -> bool {
@@ -582,7 +591,13 @@ async fn reconcile(
 fn record_remote_error(db: &db::Db, row: &Value, err: &GoogleError) -> rusqlite::Result<()> {
     // Service Usage can report ENABLED before the Cloud Run endpoint sees it.
     if err.awaiting_activation(row) {
-        return state(db, row, "creating", "Menunggu aktivasi Cloud Run API. Dashboard akan mencoba lagi otomatis.", "");
+        return state(
+            db,
+            row,
+            "creating",
+            "Menunggu aktivasi Cloud Run API. Dashboard akan mencoba lagi otomatis.",
+            "",
+        );
     }
     let status = if err.retry_on_next_check(row) {
         text(row, "status")
@@ -814,7 +829,10 @@ mod tests {
         source
             .exec("UPDATE cloud_models SET status='deleting',uid='original',operation='x',uri='https://evil.example' WHERE id=?", [id])
             .unwrap();
-        let (row, owner) = (lookup(&source, id).unwrap(), source.get_setting("cloud_owner").unwrap());
+        let (row, owner) = (
+            lookup(&source, id).unwrap(),
+            source.get_setting("cloud_owner").unwrap(),
+        );
         let target = db::Db::open(Path::new(":memory:")).unwrap();
         init_schema(&target).unwrap();
         let add = |owner: &Value, row: &Value| {
@@ -832,8 +850,14 @@ mod tests {
         assert_eq!(add(&owner, &row), db::Outcome::Kept);
         assert_eq!(target.get_setting("cloud_owner").unwrap(), owner);
         let restored = lookup(&target, id).unwrap();
-        assert_eq!((text(&restored, "status"), text(&restored, "uid")), ("creating", "original"));
-        assert_eq!((text(&restored, "uri"), text(&restored, "operation")), ("", ""));
+        assert_eq!(
+            (text(&restored, "status"), text(&restored, "uid")),
+            ("creating", "original")
+        );
+        assert_eq!(
+            (text(&restored, "uri"), text(&restored, "operation")),
+            ("", "")
+        );
         // A dashboard with its own deployments keeps its owner.
         let other = json!("0123456789abcdef");
         assert!(!target.transaction(|c| adopt(c, &other)).unwrap());

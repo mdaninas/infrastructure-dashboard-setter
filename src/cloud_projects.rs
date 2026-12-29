@@ -315,13 +315,16 @@ async fn activate_services(
     let request = match apis {
         [] => return Ok(true),
         [service] => http.post(format!("{base}/{service}:enable")).body(""),
-        _ => http.post(format!("{base}:batchEnable")).json(&json!({"serviceIds":apis})),
+        _ => http
+            .post(format!("{base}:batchEnable"))
+            .json(&json!({"serviceIds":apis})),
     };
     let mut op = google_json(request.header("x-goog-user-project", number), access)
         .await
         .map_err(|mut err| {
             if err.0 == StatusCode::FORBIDDEN {
-                err.1.push_str(" Periksa izin serviceusage.services.enable pada project ini.");
+                err.1
+                    .push_str(" Periksa izin serviceusage.services.enable pada project ini.");
             }
             err
         })?;
@@ -330,7 +333,9 @@ async fn activate_services(
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(error) = op.get("error").filter(|v| v.is_object()) {
-            return Err(bad(error["message"].as_str().unwrap_or("Aktivasi API gagal.")));
+            return Err(bad(error["message"]
+                .as_str()
+                .unwrap_or("Aktivasi API gagal.")));
         }
         if op["done"] == true {
             return Ok(true);
@@ -338,8 +343,11 @@ async fn activate_services(
         let Some(id) = op["name"]
             .as_str()
             .and_then(|s| s.strip_prefix("operations/"))
-            .filter(|s| !matches!(*s, "" | "." | "..")
-                && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')))
+            .filter(|s| {
+                !matches!(*s, "" | "." | "..")
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+            })
         else {
             return Ok(false);
         };
@@ -349,7 +357,8 @@ async fn activate_services(
                 http.get(format!("{root}/operations/{id}"))
                     .header("x-goog-user-project", number),
                 access,
-            ).await
+            )
+            .await
         };
         match tokio::time::timeout_at(deadline, poll).await {
             Ok(Ok(status)) => op = status,
@@ -398,32 +407,47 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn activation_uses_single_or_batch_and_reports_operation_failures() {
-        use axum::{Router, http::HeaderMap, routing::{get, post}};
+        use axum::{
+            Router,
+            http::HeaderMap,
+            routing::{get, post},
+        };
         let server = Router::new()
-            .route("/projects/123/services/run.googleapis.com:enable", post(
-                |headers: HeaderMap, body: String| async move {
+            .route(
+                "/projects/123/services/run.googleapis.com:enable",
+                post(|headers: HeaderMap, body: String| async move {
                     assert!(body.is_empty());
                     assert_eq!(headers["authorization"], "Bearer mock");
                     assert_eq!(headers["x-goog-user-project"], "123");
                     Json(json!({"name":"operations/acf.p2-enable-1"}))
-                },
-            ))
-            .route("/operations/acf.p2-enable-1", get(|| async {
-                Json(json!({"done":true,"error":{"message":"Activation denied"}}))
-            }))
-            .route("/projects/123/services:batchEnable", post(
-                |Json(body): Json<Value>| async move {
+                }),
+            )
+            .route(
+                "/operations/acf.p2-enable-1",
+                get(|| async {
+                    Json(json!({"done":true,"error":{"message":"Activation denied"}}))
+                }),
+            )
+            .route(
+                "/projects/123/services:batchEnable",
+                post(|Json(body): Json<Value>| async move {
                     assert_eq!(body, json!({"serviceIds":[RUN,IAM]}));
                     Json(json!({"done":true}))
-                },
-            ));
+                }),
+            );
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let root = format!("http://{}", socket.local_addr().unwrap());
         let handle = tokio::spawn(async move { axum::serve(socket, server).await.unwrap() });
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let err = activate_services(&http, &root, "123", "mock", &[RUN]).await.unwrap_err();
+        let err = activate_services(&http, &root, "123", "mock", &[RUN])
+            .await
+            .unwrap_err();
         assert_eq!(err.1, "Activation denied");
-        assert!(activate_services(&http, &root, "123", "mock", &[RUN, IAM]).await.unwrap());
+        assert!(
+            activate_services(&http, &root, "123", "mock", &[RUN, IAM])
+                .await
+                .unwrap()
+        );
         handle.abort();
     }
 

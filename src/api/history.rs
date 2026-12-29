@@ -24,9 +24,16 @@ struct Seen {
 fn check_seen(seen: Option<&Seen>, messages: &[Value]) -> ApiResult<()> {
     let same = |seen: &Seen| {
         seen.count == messages.len()
-            && messages.last().map_or(String::new(), |m| text_of(&m["content"])) == seen.last
+            && messages
+                .last()
+                .map_or(String::new(), |m| text_of(&m["content"]))
+                == seen.last
     };
-    if seen.is_none_or(same) { Ok(()) } else { Err(changed()) }
+    if seen.is_none_or(same) {
+        Ok(())
+    } else {
+        Err(changed())
+    }
 }
 
 fn changed() -> AppError {
@@ -40,7 +47,10 @@ fn changed() -> AppError {
 fn text_of(content: &Value) -> String {
     match content {
         Value::Array(parts) => {
-            let texts = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str());
+            let texts = parts
+                .iter()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str());
             texts.collect::<Vec<_>>().join("\n")
         }
         content => content.as_str().unwrap_or_default().into(),
@@ -49,7 +59,11 @@ fn text_of(content: &Value) -> String {
 
 fn stored_messages(conn: &rusqlite::Connection, id: &str) -> ApiResult<Vec<Value>> {
     let stored: String = conn
-        .query_row("SELECT messages FROM conversations WHERE id=?1", [id], |r| r.get(0))
+        .query_row(
+            "SELECT messages FROM conversations WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
         .map_err(|e| match e {
             rusqlite::Error::QueryReturnedNoRows => not_found("Percakapan tidak ditemukan"),
             e => e.into(),
@@ -65,12 +79,12 @@ impl Conversation {
         if let Some(v) = &self.params {
             check_params(v)?;
         }
-        if let Some(items) = &self.messages {
-            if items.iter().any(|m| {
+        if let Some(items) = &self.messages
+            && items.iter().any(|m| {
                 !m["role"].is_string() || !(m["content"].is_string() || m["content"].is_array())
-            }) {
-                return Err(bad("Setiap pesan memerlukan role dan content"));
-            }
+            })
+        {
+            return Err(bad("Setiap pesan memerlukan role dan content"));
         }
         Ok(())
     }
@@ -117,7 +131,10 @@ impl<'de: 'a, 'a> Deserialize<'de> for Content<'a> {
             fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
                 Ok(Content(vec![Cow::Owned(text.into())]))
             }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut parts: A) -> Result<Self::Value, A::Error> {
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut parts: A,
+            ) -> Result<Self::Value, A::Error> {
                 let mut all = Vec::new();
                 while let Some(part) = parts.next_element::<Part>()? {
                     all.extend(part.text);
@@ -142,7 +159,10 @@ fn excerpt(text: &str, query: &str) -> Option<String> {
 
 fn found_in(messages: &str, query: &str) -> Option<String> {
     let messages: Vec<Searched> = serde_json::from_str(messages).ok()?;
-    messages.iter().flat_map(|m| &m.content.0).find_map(|text| excerpt(text, query))
+    messages
+        .iter()
+        .flat_map(|m| &m.content.0)
+        .find_map(|text| excerpt(text, query))
 }
 
 #[derive(Deserialize)]
@@ -220,9 +240,14 @@ pub(super) async fn list(
 fn matching(db: &db::Db, rows: Vec<Value>, query: &str) -> ApiResult<Vec<Value>> {
     let mut found = Vec::new();
     for mut row in rows {
-        let saved = db.query_one("SELECT messages FROM conversations WHERE id=?", [row["id"].as_str()])?;
+        let saved = db.query_one(
+            "SELECT messages FROM conversations WHERE id=?",
+            [row["id"].as_str()],
+        )?;
         let excerpt = saved.and_then(|r| found_in(r["messages"].as_str()?, query));
-        let titled = row["title"].as_str().is_some_and(|t| t.to_lowercase().contains(query));
+        let titled = row["title"]
+            .as_str()
+            .is_some_and(|t| t.to_lowercase().contains(query));
         if titled || excerpt.is_some() {
             row["excerpt"] = json!(excerpt);
             found.push(row);
@@ -349,7 +374,9 @@ pub(super) fn take_turn(
 
 fn has_text(content: &Value) -> bool {
     match content {
-        Value::Array(parts) => parts.iter().any(|p| p["type"] == "text" && p["text"].as_str().is_some_and(|t| !t.is_empty())),
+        Value::Array(parts) => parts
+            .iter()
+            .any(|p| p["type"] == "text" && p["text"].as_str().is_some_and(|t| !t.is_empty())),
         content => content.as_str().is_some_and(|t| !t.is_empty()),
     }
 }
@@ -439,37 +466,83 @@ mod tests {
             {"role":"user","content":"again"},
             {"role":"assistant","content":"","error":"failed"},
         ]);
-        db.exec("INSERT INTO conversations(id,title,messages) VALUES('c','t',?1)", [stored.to_string()]).unwrap();
+        db.exec(
+            "INSERT INTO conversations(id,title,messages) VALUES('c','t',?1)",
+            [stored.to_string()],
+        )
+        .unwrap();
         let params = json!({"system":"short"});
         let next = json!({"role":"user","content":"next"});
         let sent = take_turn(&db, "c", "p", "m", &params, turn(4, json!([next]))).unwrap();
-        assert_eq!(json!(sent), json!([
-            {"role":"system","content":"short"}, {"role":"user","content":photo},
-            {"role":"assistant","content":"one"}, {"role":"user","content":"again"}, next,
-        ]));
+        assert_eq!(
+            json!(sent),
+            json!([
+                {"role":"system","content":"short"}, {"role":"user","content":photo},
+                {"role":"assistant","content":"one"}, {"role":"user","content":"again"}, next,
+            ])
+        );
         // Editing the second question drops everything after it.
         let edited = json!({"role":"user","content":"edited"});
         let sent = take_turn(&db, "c", "p2", "m2", &json!({}), turn(2, json!([edited]))).unwrap();
         assert_eq!(sent.len(), 3);
-        let row = unpack(db.query_one("SELECT * FROM conversations", []).unwrap().unwrap());
+        let row = unpack(
+            db.query_one("SELECT * FROM conversations", [])
+                .unwrap()
+                .unwrap(),
+        );
         assert_eq!(row["messages"], json!([stored[0], stored[1], edited]));
-        assert_eq!((&row["provider_id"], &row["model"], &row["params"]), (&json!("p2"), &json!("m2"), &json!({})));
+        assert_eq!(
+            (&row["provider_id"], &row["model"], &row["params"]),
+            (&json!("p2"), &json!("m2"), &json!({}))
+        );
         // A refused turn changes nothing.
-        assert_eq!(take_turn(&db, "c", "p", "m", &params, turn(9, json!([next]))).unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(
+            take_turn(&db, "c", "p", "m", &params, turn(9, json!([next])))
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
         assert!(take_turn(&db, "c", "p", "m", &params, turn(2, json!([]))).is_err());
         assert!(take_turn(&db, "missing", "p", "m", &params, turn(0, json!([next]))).is_err());
-        assert_eq!(unpack(db.query_one("SELECT * FROM conversations", []).unwrap().unwrap()), row);
+        assert_eq!(
+            unpack(
+                db.query_one("SELECT * FROM conversations", [])
+                    .unwrap()
+                    .unwrap()
+            ),
+            row
+        );
         // A tab that has not seen the latest messages cannot replace them.
         let stale = |count: usize, last: &str| {
             let turn = json!({"keep":2,"add":[next],"seen":{"count":count,"last":last}});
-            take_turn(&db, "c", "p", "m", &params, serde_json::from_value(turn).unwrap())
+            take_turn(
+                &db,
+                "c",
+                "p",
+                "m",
+                &params,
+                serde_json::from_value(turn).unwrap(),
+            )
         };
         assert_eq!(stale(2, "one").unwrap_err().0, StatusCode::CONFLICT);
         assert_eq!(stale(3, "again").unwrap_err().0, StatusCode::CONFLICT);
-        assert_eq!(unpack(db.query_one("SELECT * FROM conversations", []).unwrap().unwrap()), row);
+        assert_eq!(
+            unpack(
+                db.query_one("SELECT * FROM conversations", [])
+                    .unwrap()
+                    .unwrap()
+            ),
+            row
+        );
         assert_eq!(stale(3, "edited").unwrap().len(), 4);
-        let last = Turn { last_only: true, ..turn(3, json!([])) };
-        assert_eq!(take_turn(&db, "c", "p", "m", &json!({}), last).unwrap(), [next]);
+        let last = Turn {
+            last_only: true,
+            ..turn(3, json!([]))
+        };
+        assert_eq!(
+            take_turn(&db, "c", "p", "m", &json!({}), last).unwrap(),
+            [next]
+        );
     }
 
     #[test]
@@ -479,10 +552,18 @@ mod tests {
                 {"type":"image_url","image_url":{"url":"data:image/png;base64,soto"}}]},
             {"role":"assistant","content":format!("{} Masak SOTO Ayam", "kata ".repeat(40)),"reasoning":"rahasia"},
         ]).to_string();
-        assert_eq!(found_in(&messages, "\"resep\"").unwrap(), "Jelaskan \"Resep\" ini");
+        assert_eq!(
+            found_in(&messages, "\"resep\"").unwrap(),
+            "Jelaskan \"Resep\" ini"
+        );
         let found = found_in(&messages, "soto").unwrap();
-        assert!(found.starts_with('…') && found.ends_with("Masak SOTO Ayam"), "{found}");
-        assert!(found_in(&messages, "base64").is_none() && found_in(&messages, "rahasia").is_none());
+        assert!(
+            found.starts_with('…') && found.ends_with("Masak SOTO Ayam"),
+            "{found}"
+        );
+        assert!(
+            found_in(&messages, "base64").is_none() && found_in(&messages, "rahasia").is_none()
+        );
         assert_eq!(excerpt("İİİ kopi", "kopi").unwrap(), "İİİ kopi");
     }
 

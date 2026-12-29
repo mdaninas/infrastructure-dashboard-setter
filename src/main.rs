@@ -87,7 +87,9 @@ pub type ApiResult<T> = Result<T, AppError>;
 
 /// Inline scripts stay blocked except for the import map in index.html.
 fn content_policy() -> HeaderValue {
-    let page = assets::Assets::get("index.html").map(|f| f.data.into_owned()).unwrap_or_default();
+    let page = assets::Assets::get("index.html")
+        .map(|f| f.data.into_owned())
+        .unwrap_or_default();
     let page = String::from_utf8_lossy(&page);
     let import_map = page
         .split_once("<script type=\"importmap\">")
@@ -116,7 +118,10 @@ async fn security_headers(
         );
     }
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers
         .entry(header::REFERRER_POLICY)
@@ -134,7 +139,11 @@ async fn stop_signal() {
         let keeps_running = std::fs::read_to_string("/proc/self/status")
             .ok()
             .and_then(|s| {
-                let mask = s.lines().find_map(|l| l.strip_prefix("SigIgn:"))?.trim().to_owned();
+                let mask = s
+                    .lines()
+                    .find_map(|l| l.strip_prefix("SigIgn:"))?
+                    .trim()
+                    .to_owned();
                 u64::from_str_radix(&mask, 16).ok()
             })
             .is_some_and(|mask| mask & 1 == 1);
@@ -166,17 +175,32 @@ async fn main() {
 
     let cfg = config::Config::from_env().unwrap_or_else(|e| quit(&e));
     let addr: SocketAddr = cfg.bind.parse().unwrap_or_else(|_| {
-        quit(&format!("BIND={} tidak valid. Isi alamat IP dan port, misalnya 127.0.0.1:8080.", cfg.bind))
+        quit(&format!(
+            "BIND={} tidak valid. Isi alamat IP dan port, misalnya 127.0.0.1:8080.",
+            cfg.bind
+        ))
     });
     if !cfg.auth_enabled() && !addr.ip().is_loopback() {
-        quit(&format!("Isi APP_PASSWORD sebelum membuka dashboard ke jaringan ({addr}). Tanpa kata sandi, gunakan BIND=127.0.0.1:8080."));
+        quit(&format!(
+            "Isi APP_PASSWORD sebelum membuka dashboard ke jaringan ({addr}). Tanpa kata sandi, gunakan BIND=127.0.0.1:8080."
+        ));
     }
-    if cfg.auth_enabled() && !cfg.private() && cfg.app_password.trim().chars().count() < auth::MIN_PASSWORD {
-        quit(&format!("APP_PASSWORD minimal {} karakter untuk dashboard yang dibuka ke jaringan. Ganti di .env, lalu jalankan ulang.", auth::MIN_PASSWORD));
+    if cfg.auth_enabled()
+        && !cfg.private()
+        && cfg.app_password.trim().chars().count() < auth::MIN_PASSWORD
+    {
+        quit(&format!(
+            "APP_PASSWORD minimal {} karakter untuk dashboard yang dibuka ke jaringan. Ganti di .env, lalu jalankan ulang.",
+            auth::MIN_PASSWORD
+        ));
     }
     let file = cfg.data_dir.join("dashboard.db");
-    let db = db::Db::open(&file)
-        .unwrap_or_else(|e| quit(&format!("Database {} tidak bisa dibuka: {e}", file.display())));
+    let db = db::Db::open(&file).unwrap_or_else(|e| {
+        quit(&format!(
+            "Database {} tidak bisa dibuka: {e}",
+            file.display()
+        ))
+    });
 
     let client = || {
         reqwest::Client::builder()
@@ -211,7 +235,8 @@ async fn main() {
         latest: Default::default(),
     });
 
-    providers::protect_stored_data(&state.db, &state.cfg.secret_key).expect("gagal melindungi kredensial provider");
+    providers::protect_stored_data(&state.db, &state.cfg.secret_key)
+        .expect("gagal melindungi kredensial provider");
     providers::seed_builtin(&state).expect("gagal seed provider");
     cloud_run::init(&state).expect("gagal menyiapkan deployment Cloud Run");
     compute::init(&state).expect("gagal menyiapkan deployment Compute Engine");
@@ -230,7 +255,10 @@ async fn main() {
             state.clone(),
             auth::require_auth,
         ))
-        .layer(middleware::map_response_with_state((content_policy(), https), security_headers))
+        .layer(middleware::map_response_with_state(
+            (content_policy(), https),
+            security_headers,
+        ))
         .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(addr)

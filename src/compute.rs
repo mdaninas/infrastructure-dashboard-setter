@@ -1,7 +1,7 @@
 //! Cloud Shell managed Compute Engine hosts. Only the dashboard worker changes resources.
 use crate::{
-    ApiResult, AppError, Shared, auth, bad, cloud_auth::HostIdentity, cloud_projects, db, instances,
-    not_found,
+    ApiResult, AppError, Shared, auth, bad, cloud_auth::HostIdentity, cloud_projects, db,
+    instances, not_found,
 };
 use axum::{
     Json,
@@ -572,14 +572,18 @@ pub async fn log(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
     authorize(&st, &row).await?;
     let missing = || not_found("VM ini belum dibuat atau sudah dihapus di Google Cloud.");
     let url = compute_url(&row);
-    let vm = read(&st, format!("{url}?fields=id,labels")).await?.ok_or_else(missing)?;
+    let vm = read(&st, format!("{url}?fields=id,labels"))
+        .await?
+        .ok_or_else(missing)?;
     if !owned(&row, &vm) {
         return Err(missing());
     }
     let output = read(&st, format!("{url}/serialPort?port=1&start=-{LOG_BYTES}"))
         .await?
         .ok_or_else(missing)?;
-    Ok(Json(json!({"lines": log_lines(s(&output, "contents"), s(&row, "secret"))})))
+    Ok(Json(
+        json!({"lines": log_lines(s(&output, "contents"), s(&row, "secret"))}),
+    ))
 }
 const LOG_BYTES: u32 = 250_000;
 
@@ -595,7 +599,11 @@ fn log_lines(raw: &str, secret: &str) -> Vec<String> {
     text.lines()
         // A progress bar rewrites its line. Only the last state matters.
         .map(|line| line.trim_end().rsplit('\r').next().unwrap_or_default())
-        .map(|line| line.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>())
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect::<String>()
+        })
         .filter(|line| !line.trim().is_empty())
         .collect()
 }
@@ -608,10 +616,20 @@ fn owned(row: &Value, vm: &Value) -> bool {
 /// of Google opens SSH to the internet at priority 65534. The second rule closes it for this
 /// VM, and rules that the user adds at the usual priority still win.
 fn firewall_rules(row: &Value) -> [(&'static str, [&'static str; 3]); 2] {
-    let allow = if is_native(row) { "--allow=tcp:22" } else { "--allow=tcp:11435" };
+    let allow = if is_native(row) {
+        "--allow=tcp:22"
+    } else {
+        "--allow=tcp:11435"
+    };
     [
-        ("", [allow, "--source-ranges=35.235.240.0/20", "--priority=1000"]),
-        ("-ssh", ["--action=DENY", "--rules=tcp:22", "--priority=65000"]),
+        (
+            "",
+            [allow, "--source-ranges=35.235.240.0/20", "--priority=1000"],
+        ),
+        (
+            "-ssh",
+            ["--action=DENY", "--rules=tcp:22", "--priority=65000"],
+        ),
     ]
 }
 async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
@@ -1022,7 +1040,14 @@ fn answering(st: &Shared, id: &str) -> bool {
 }
 
 async fn check_deployment_quota(st: &Shared, row: &Value) -> ApiResult<()> {
-    crate::vm_check::require_gpu(st, s(row, "project"), s(row, "zone"), s(row, "machine"), is_spot(row)).await
+    crate::vm_check::require_gpu(
+        st,
+        s(row, "project"),
+        s(row, "zone"),
+        s(row, "machine"),
+        is_spot(row),
+    )
+    .await
 }
 
 async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
@@ -1185,14 +1210,7 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
     if action == "stop" && !matches!(state, "TERMINATED" | "STOPPING") {
         st.tunnels.close(id);
         run(row, &["compute", "instances", "stop", name, &zone]).await?;
-        return progress(
-            db,
-            row,
-            "watch",
-            "stopped",
-            DISK_BILLED,
-            60.0,
-        );
+        return progress(db, row, "watch", "stopped", DISK_BILLED, 60.0);
     }
     if action == "start" && state == "TERMINATED" {
         check_deployment_quota(st, row).await?;
@@ -1257,7 +1275,12 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
                 // Keep telling why the last start failed.
                 let message = match s(row, "message") {
                     message @ (NO_STOCK_START | PREEMPTED) if row["status"] == "stopped" => message,
-                    _ if is_spot(row) && row["status"] != "stopped" && preempted(st, row, &vm).await => PREEMPTED,
+                    _ if is_spot(row)
+                        && row["status"] != "stopped"
+                        && preempted(st, row, &vm).await =>
+                    {
+                        PREEMPTED
+                    }
                     _ => DISK_BILLED,
                 };
                 progress(db, row, "watch", "stopped", message, 60.0)
@@ -1577,16 +1600,26 @@ mod tests {
         for (task, port) in [("chat", "--allow=tcp:11435"), ("native", "--allow=tcp:22")] {
             row["task"] = json!(task);
             let [(_, open), (_, closed)] = firewall_rules(&row);
-            assert_eq!(open, [port, "--source-ranges=35.235.240.0/20", "--priority=1000"]);
+            assert_eq!(
+                open,
+                [port, "--source-ranges=35.235.240.0/20", "--priority=1000"]
+            );
             // Below the IAP rule and above default-allow-ssh (65534).
-            assert_eq!(closed, ["--action=DENY", "--rules=tcp:22", "--priority=65000"]);
+            assert_eq!(
+                closed,
+                ["--action=DENY", "--rules=tcp:22", "--priority=65000"]
+            );
         }
     }
     #[test]
     fn spot_vms_keep_their_disk_and_schedule() {
         let (db, _) = fixture();
         let plan = vm_plan::preset(MODELS[0].0).unwrap();
-        let request = Create { name: "spot".into(), spot: true, ..input() };
+        let request = Create {
+            name: "spot".into(),
+            spot: true,
+            ..input()
+        };
         let public = enqueue(&db, &request, "dev@example.com", &plan).unwrap();
         assert_eq!(public["spot"], 1);
         let mut row = lookup(&db, s(&public, "id")).unwrap();
@@ -1594,25 +1627,44 @@ mod tests {
             row["max_run"] = json!(limit);
             let args = instance_args(&row, None).unwrap();
             assert!(args.contains(&"--provisioning-model=SPOT".into()));
-            assert_eq!(args.iter().filter(|a| *a == "--instance-termination-action=STOP").count(), 1);
+            assert_eq!(
+                args.iter()
+                    .filter(|a| *a == "--instance-termination-action=STOP")
+                    .count(),
+                1
+            );
             assert_eq!(args.contains(&"--max-run-duration=3600s".into()), limit > 0);
             assert!(limit_args(&row, &json!({})).is_none());
         }
         let vm = json!({"id":"7","lastStartTimestamp":"2026-12-29T01:00:00.000-08:00"});
         let at = |id: &str, time: &str| json!({"items":[{"targetId":id,"insertTime":time}]});
-        assert!(was_preempted(&at("7", "2026-12-29T02:00:00.000-08:00"), &vm));
-        assert!(!was_preempted(&at("7", "2026-12-28T02:00:00.000-08:00"), &vm));
-        assert!(!was_preempted(&at("8", "2026-12-29T02:00:00.000-08:00"), &vm));
+        assert!(was_preempted(
+            &at("7", "2026-12-29T02:00:00.000-08:00"),
+            &vm
+        ));
+        assert!(!was_preempted(
+            &at("7", "2026-12-28T02:00:00.000-08:00"),
+            &vm
+        ));
+        assert!(!was_preempted(
+            &at("8", "2026-12-29T02:00:00.000-08:00"),
+            &vm
+        ));
         assert!(!was_preempted(&Value::Null, &vm));
     }
     #[test]
     fn the_startup_log_hides_keys_and_signed_links() {
         let raw = "\x1b[0;32m  OK  \x1b[0m Started nginx.\r\n\r\nstartup-script: Bearer abc123\n\
             10%\r50%\r100% done\ncurl https://cdn.hf.co/file?X-Amz-Signature=zzz&Expires=9 failed\n";
-        assert_eq!(log_lines(raw, "abc123"), [
-            "  OK   Started nginx.", "startup-script: Bearer [redacted]", "100% done",
-            "curl https://cdn.hf.co/file?[redacted] failed",
-        ]);
+        assert_eq!(
+            log_lines(raw, "abc123"),
+            [
+                "  OK   Started nginx.",
+                "startup-script: Bearer [redacted]",
+                "100% done",
+                "curl https://cdn.hf.co/file?[redacted] failed",
+            ]
+        );
         assert_eq!(log_lines("a\n", ""), ["a"]);
     }
     #[test]
@@ -2085,7 +2137,9 @@ mod tests {
         ] {
             assert!(out_of_stock(text), "{text}");
         }
-        assert!(!out_of_stock("Quota 'GPUS_ALL_REGIONS' exceeded. Limit: 0.0 globally."));
+        assert!(!out_of_stock(
+            "Quota 'GPUS_ALL_REGIONS' exceeded. Limit: 0.0 globally."
+        ));
 
         let (db, row) = fixture();
         let id = s(&row, "id").to_owned();
@@ -2095,7 +2149,11 @@ mod tests {
         offer_zones(&mut rows);
         let zones = rows[0]["zones"].as_array().unwrap();
         assert_eq!(zones[0]["id"], "asia-southeast2-b");
-        assert!(zones.iter().all(|z| z["id"] != row["zone"] && z["rate"].as_f64() > Some(0.0)));
+        assert!(
+            zones
+                .iter()
+                .all(|z| z["id"] != row["zone"] && z["rate"].as_f64() > Some(0.0))
+        );
 
         let failed = lookup(&db, &id).unwrap();
         let retry = |zone: &str| Confirm {
@@ -2108,7 +2166,10 @@ mod tests {
         assert!(queue_action(&db, &failed, "retry", retry("europe-west1-b")).is_err());
         queue_action(&db, &failed, "retry", retry("us-central1-a")).unwrap();
         let moved = lookup(&db, &id).unwrap();
-        assert_eq!((s(&moved, "zone"), s(&moved, "status")), ("us-central1-a", "creating"));
+        assert_eq!(
+            (s(&moved, "zone"), s(&moved, "status")),
+            ("us-central1-a", "creating")
+        );
 
         // Other failures can leave a machine behind in the first zone.
         settle(&db, &moved, &bad("Other error")).unwrap();

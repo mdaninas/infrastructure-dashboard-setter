@@ -19,7 +19,7 @@ case "$mode" in
         compute_args+=(--maintenance-policy=TERMINATE --metadata=install-nvidia-driver=True)
         if [[ $mode == t4 ]]; then
             machine=n1-standard-8
-            compute_args+=(--accelerator=type=nvidia-tesla-t4,count=1)
+            compute_args+=("--accelerator=type=nvidia-tesla-t4,count=1")
         else
             machine=g2-standard-8
         fi ;;

@@ -23,7 +23,9 @@ impl Running {
     fn apply(&self, event: &Value) {
         let mut message = self.message.lock().unwrap();
         for key in ["content", "reasoning"] {
-            let Some(text) = event[key].as_str() else { continue };
+            let Some(text) = event[key].as_str() else {
+                continue;
+            };
             match event["type"].as_str() {
                 Some("delta") => {
                     if let Value::String(all) = &mut message[key] {
@@ -35,7 +37,10 @@ impl Running {
             }
         }
         if event["type"] == "error" {
-            message["error"] = event["message"].as_str().unwrap_or("Permintaan gagal.").into();
+            message["error"] = event["message"]
+                .as_str()
+                .unwrap_or("Permintaan gagal.")
+                .into();
         }
         if event["metrics"].is_object() {
             message["metrics"] = event["metrics"].clone();
@@ -73,7 +78,11 @@ impl Answers {
             ),
         });
         all.insert(id.into(), running.clone());
-        Ok(Ticket { answers: self.clone(), id: id.into(), running })
+        Ok(Ticket {
+            answers: self.clone(),
+            id: id.into(),
+            running,
+        })
     }
 
     /// The answer so far, or null.
@@ -87,7 +96,11 @@ impl Answers {
     }
 
     pub fn uses(&self, provider: &str) -> bool {
-        self.0.lock().unwrap().values().any(|r| r.provider == provider)
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .any(|r| r.provider == provider)
     }
 
     pub fn stop(&self, id: &str) -> bool {
@@ -123,7 +136,11 @@ pub fn busy() -> AppError {
 fn save(db: &db::Db, id: &str, message: Value) -> rusqlite::Result<()> {
     db.transaction(|conn| {
         let stored: Option<String> = conn
-            .query_row("SELECT messages FROM conversations WHERE id=?1", [id], |r| r.get(0))
+            .query_row(
+                "SELECT messages FROM conversations WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
             .map(Some)
             .or_else(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
@@ -188,7 +205,10 @@ mod tests {
         db
     }
     fn messages(db: &db::Db) -> Vec<Value> {
-        let row = db.query_one("SELECT messages FROM conversations", []).unwrap().unwrap();
+        let row = db
+            .query_one("SELECT messages FROM conversations", [])
+            .unwrap()
+            .unwrap();
         serde_json::from_str(row["messages"].as_str().unwrap()).unwrap()
     }
 
@@ -224,7 +244,9 @@ mod tests {
         let ticket = answers.begin("c", "p", "demo").unwrap();
         let (tx, rx) = mpsc::channel(8);
         let (browser, mut watching) = mpsc::unbounded_channel();
-        tx.send(json!({"type":"delta","content":"part","reasoning":""})).await.unwrap();
+        tx.send(json!({"type":"delta","content":"part","reasoning":""}))
+            .await
+            .unwrap();
         let stop = async {
             watching.recv().await.unwrap();
             assert_eq!(answers.current("c")["content"], "part");
@@ -233,7 +255,10 @@ mod tests {
         tokio::join!(follow(ticket, &db, rx, &browser), stop);
         assert!(tx.is_closed());
         let saved = messages(&db);
-        assert_eq!((&saved[1]["content"], &saved[1]["error"]), (&json!("part"), &json!(STOPPED)));
+        assert_eq!(
+            (&saved[1]["content"], &saved[1]["error"]),
+            (&json!("part"), &json!(STOPPED))
+        );
         // A finished conversation does not get a second answer.
         save(&db, "c", json!({"role":"assistant"})).unwrap();
         assert_eq!(messages(&db).len(), 2);

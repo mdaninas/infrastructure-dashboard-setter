@@ -3,7 +3,9 @@
 mod backup;
 mod history;
 
-use crate::{ApiResult, AppError, Shared, answers, auth, bad, db, gcp, not_found, providers, system};
+use crate::{
+    ApiResult, AppError, Shared, answers, auth, bad, db, gcp, not_found, providers, system,
+};
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
@@ -17,11 +19,7 @@ use axum::{
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    convert::Infallible,
-    net::SocketAddr,
-};
+use std::{collections::HashMap, convert::Infallible, net::SocketAddr};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
 type Reply = ApiResult<Json<Value>>;
@@ -34,7 +32,10 @@ pub fn router() -> Router<Shared> {
         )
         .route("/api/auth/status", get(auth_status))
         // Anyone can call this route, so do not buffer a large body.
-        .route("/api/auth/login", post(login).layer(DefaultBodyLimit::max(8192)))
+        .route(
+            "/api/auth/login",
+            post(login).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/auth/logout", post(logout))
         .route("/api/providers", get(list_providers).post(create_provider))
         .route(
@@ -63,36 +64,87 @@ pub fn router() -> Router<Shared> {
             "/api/backup/restore",
             post(backup::restore).layer(DefaultBodyLimit::max(backup::LIMIT)),
         )
-        .route("/api/cloud/models", get(crate::cloud_run::list).post(crate::cloud_run::create))
-        .route("/api/cloud/vms", get(crate::compute::list).post(crate::compute::create))
+        .route(
+            "/api/cloud/models",
+            get(crate::cloud_run::list).post(crate::cloud_run::create),
+        )
+        .route(
+            "/api/cloud/vms",
+            get(crate::compute::list).post(crate::compute::create),
+        )
         .route(
             "/api/cloud/native-vms",
             get(crate::compute::native::list).post(crate::compute::native::create),
         )
         .route("/api/cloud/vm-plan", post(crate::vm_plan::plan))
-        .route("/api/cloud/vm-gguf", post(crate::vm_plan::gguf::alternative))
-        .route("/api/cloud/hf-hub", post(crate::hf_hub::connect).delete(crate::hf_hub::disconnect))
+        .route(
+            "/api/cloud/vm-gguf",
+            post(crate::vm_plan::gguf::alternative),
+        )
+        .route(
+            "/api/cloud/hf-hub",
+            post(crate::hf_hub::connect).delete(crate::hf_hub::disconnect),
+        )
         .route("/api/cloud/vm-check", post(crate::vm_check::check))
-        .route("/api/cloud/vm-check/enable", post(crate::compute::enable_checks))
-        .route("/api/cloud/gpu-quota/status", post(crate::vm_check::gpu_quota::status))
-        .route("/api/cloud/gpu-quota/enable", post(crate::compute::enable_quota_api))
-        .route("/api/cloud/gpu-quota/request", post(crate::vm_check::gpu_quota::submit))
-        .route("/api/cloud/gpu-quota/request-both", post(crate::vm_check::gpu_quota::submit_both))
+        .route(
+            "/api/cloud/vm-check/enable",
+            post(crate::compute::enable_checks),
+        )
+        .route(
+            "/api/cloud/gpu-quota/status",
+            post(crate::vm_check::gpu_quota::status),
+        )
+        .route(
+            "/api/cloud/gpu-quota/enable",
+            post(crate::compute::enable_quota_api),
+        )
+        .route(
+            "/api/cloud/gpu-quota/request",
+            post(crate::vm_check::gpu_quota::submit),
+        )
+        .route(
+            "/api/cloud/gpu-quota/request-both",
+            post(crate::vm_check::gpu_quota::submit_both),
+        )
         .route("/api/cloud/vms/{id}/key", post(crate::compute::api_key))
         .route("/api/cloud/vms/{id}/log", get(crate::compute::log))
         .route("/api/cloud/vms/{id}/{action}", post(crate::compute::action))
-        .route("/api/cloud/vms/{id}/transcribe", post(crate::compute::transcribe))
-        .route("/api/cloud/oauth/configure", post(crate::cloud_oauth::configure))
+        .route(
+            "/api/cloud/vms/{id}/transcribe",
+            post(crate::compute::transcribe),
+        )
+        .route(
+            "/api/cloud/oauth/configure",
+            post(crate::cloud_oauth::configure),
+        )
         .route("/api/cloud/oauth/start", post(crate::cloud_oauth::start))
-        .route("/api/cloud/oauth/disconnect", post(crate::cloud_oauth::disconnect))
+        .route(
+            "/api/cloud/oauth/disconnect",
+            post(crate::cloud_oauth::disconnect),
+        )
         .route("/oauth/google/callback", get(crate::cloud_oauth::callback))
         .route("/api/cloud/projects", get(crate::cloud_projects::list))
         .route("/api/cloud/instances", get(crate::instances::list))
-        .route("/api/cloud/instances/metrics", get(crate::instances::metrics::read))
-        .route("/api/cloud/monitoring/enable", post(crate::compute::enable_monitoring))
-        .route("/api/cloud/projects/{project}/setup", get(crate::cloud_projects::setup))
-        .route("/api/cloud/projects/{project}/enable", post(crate::cloud_projects::enable))
-        .route("/api/cloud/models/{id}", axum::routing::delete(crate::cloud_run::remove))
+        .route(
+            "/api/cloud/instances/metrics",
+            get(crate::instances::metrics::read),
+        )
+        .route(
+            "/api/cloud/monitoring/enable",
+            post(crate::compute::enable_monitoring),
+        )
+        .route(
+            "/api/cloud/projects/{project}/setup",
+            get(crate::cloud_projects::setup),
+        )
+        .route(
+            "/api/cloud/projects/{project}/enable",
+            post(crate::cloud_projects::enable),
+        )
+        .route(
+            "/api/cloud/models/{id}",
+            axum::routing::delete(crate::cloud_run::remove),
+        )
         .route("/api/vm", get(vm))
         .route("/api/vm/stop", post(stop_vm))
         .route("/api/vm/autostop", put(autostop))
@@ -273,7 +325,10 @@ fn new_provider(mut input: ProviderInput) -> ApiResult<providers::Provider> {
     {
         return Err(bad("ID provider tidak valid"));
     }
-    if id.starts_with("gcp-run-") || id.starts_with("gcp-vm-") || matches!(id.as_str(), "huggingface" | "vllm" | "ollama" | "openai") {
+    if id.starts_with("gcp-run-")
+        || id.starts_with("gcp-vm-")
+        || matches!(id.as_str(), "huggingface" | "vllm" | "ollama" | "openai")
+    {
         return Err(bad("ID ini khusus provider bawaan"));
     }
     let mut p = providers::Provider {
@@ -339,7 +394,9 @@ async fn models(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
     let p = provider(&st, &id)?;
     if p.is_managed() {
         // The managed service serves a single preset. Opening a picker should not wake it.
-        return Ok(Json(json!({"models":p.models,"remote_count":0,"error":null})));
+        return Ok(Json(
+            json!({"models":p.models,"remote_count":0,"error":null}),
+        ));
     }
     Ok(Json(providers::fetch_models(&st, &p).await))
 }
@@ -408,7 +465,9 @@ async fn chat(
     // Only a saved conversation can keep an answer that nobody is watching.
     let mut saved = None;
     if let Some(id) = &body.ref_id {
-        let row = st.db.query_one("SELECT provider_id FROM conversations WHERE id=?", [id])?;
+        let row = st
+            .db
+            .query_one("SELECT provider_id FROM conversations WHERE id=?", [id])?;
         if let Some(row) = row {
             let provider = row["provider_id"].as_str().unwrap_or_default();
             history::check_binding(target.as_ref(), Some(provider), None)?;
@@ -441,7 +500,9 @@ async fn chat(
     };
     // After the ticket, so an answer in progress keeps its question.
     let messages = match (turn, &body.ref_id) {
-        (Some(turn), Some(id)) => history::take_turn(&st.db, id, &p.id, &body.model, &body.params, turn)?,
+        (Some(turn), Some(id)) => {
+            history::take_turn(&st.db, id, &p.id, &body.model, &body.params, turn)?
+        }
         _ => body.messages,
     };
     let (browser, watching) = tokio::sync::mpsc::unbounded_channel();

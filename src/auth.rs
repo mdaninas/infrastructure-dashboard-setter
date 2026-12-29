@@ -38,7 +38,8 @@ pub fn start_session(st: &Shared) -> rusqlite::Result<String> {
     let now = crate::db::now();
     let token = hex::encode(rand::random::<[u8; 32]>());
     let expires = now + st.cfg.session_hours as f64 * 3600.0;
-    st.db.exec("DELETE FROM sessions WHERE expires_at<=?1", [now])?;
+    st.db
+        .exec("DELETE FROM sessions WHERE expires_at<=?1", [now])?;
     st.db.exec(
         "INSERT INTO sessions(token_hash,expires_at) VALUES(?1,?2)",
         rusqlite::params![token_hash(st, &token), expires],
@@ -48,7 +49,10 @@ pub fn start_session(st: &Shared) -> rusqlite::Result<String> {
 
 pub fn end_session(st: &Shared, headers: &HeaderMap) -> rusqlite::Result<()> {
     if let Some(token) = cookie_value(headers, COOKIE_NAME) {
-        st.db.exec("DELETE FROM sessions WHERE token_hash=?1", [token_hash(st, &token)])?;
+        st.db.exec(
+            "DELETE FROM sessions WHERE token_hash=?1",
+            [token_hash(st, &token)],
+        )?;
     }
     Ok(())
 }
@@ -85,18 +89,23 @@ pub fn is_authenticated(st: &Shared, headers: &HeaderMap) -> bool {
     if !st.cfg.auth_enabled() {
         return true;
     }
-    cookie_value(headers, COOKIE_NAME)
-        .is_some_and(|token| active_session(st, &token))
+    cookie_value(headers, COOKIE_NAME).is_some_and(|token| active_session(st, &token))
 }
 
 pub fn cloud_access_enabled(st: &Shared) -> bool {
-    st.cfg.auth_enabled() || st.cfg.bind.parse::<SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback())
+    st.cfg.auth_enabled()
+        || st
+            .cfg
+            .bind
+            .parse::<SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback())
 }
 
 fn local_host(host: &str) -> bool {
     host.parse::<axum::http::uri::Authority>().is_ok_and(|a| {
         let name = a.host().trim_start_matches('[').trim_end_matches(']');
-        name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        name.eq_ignore_ascii_case("localhost")
+            || name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
     })
 }
 
@@ -124,7 +133,9 @@ fn cloud_origin_allowed(headers: &HeaderMap, host: &str, bind: &str) -> bool {
     }
     origin.parse::<axum::http::Uri>().is_ok_and(|uri| {
         matches!(uri.scheme_str(), Some("http" | "https"))
-            && uri.authority().is_some_and(|a| a.as_str().eq_ignore_ascii_case(host))
+            && uri
+                .authority()
+                .is_some_and(|a| a.as_str().eq_ignore_ascii_case(host))
     })
 }
 
@@ -136,21 +147,38 @@ pub async fn require_auth(State(st): State<Shared>, req: Request, next: Next) ->
     if !open && !is_authenticated(&st, req.headers()) {
         return AppError(StatusCode::UNAUTHORIZED, "Silakan login dulu".into()).into_response();
     }
-    let host = req.headers().get("host").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let host = req
+        .headers()
+        .get("host")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
     if !open && !st.cfg.auth_enabled() && cloud_access_enabled(&st) && !local_host(host) {
-        return AppError(StatusCode::FORBIDDEN, "Buka dashboard melalui alamat loopback atau aktifkan login.".into()).into_response();
+        return AppError(
+            StatusCode::FORBIDDEN,
+            "Buka dashboard melalui alamat loopback atau aktifkan login.".into(),
+        )
+        .into_response();
     }
     // VM history and inference use the regular conversation routes with a query scope.
     let scoped_chat = req.uri().query().is_some()
         && (path == "/api/chat/stream" || path.starts_with("/api/conversations"));
     // A backup holds every key, so it follows the same rules.
-    let sensitive = scoped_chat || path.starts_with("/api/cloud/") || path.starts_with("/api/backup");
+    let sensitive =
+        scoped_chat || path.starts_with("/api/cloud/") || path.starts_with("/api/backup");
     if sensitive {
         if !cloud_access_enabled(&st) {
-            return AppError(StatusCode::FORBIDDEN, "Atur APP_PASSWORD untuk provisioning dari jaringan.".into()).into_response();
+            return AppError(
+                StatusCode::FORBIDDEN,
+                "Atur APP_PASSWORD untuk provisioning dari jaringan.".into(),
+            )
+            .into_response();
         }
         if !cloud_origin_allowed(req.headers(), host, &st.cfg.bind) {
-            return AppError(StatusCode::FORBIDDEN, "Buka provisioning dari dashboard ini.".into()).into_response();
+            return AppError(
+                StatusCode::FORBIDDEN,
+                "Buka provisioning dari dashboard ini.".into(),
+            )
+            .into_response();
         }
     }
     let private = sensitive || path == "/oauth/google/callback";
@@ -158,11 +186,17 @@ pub async fn require_auth(State(st): State<Shared>, req: Request, next: Next) ->
     let store = !private && !path.starts_with("/api/");
     let mut response = next.run(req).await;
     if !store {
-        response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+        response.headers_mut().insert(
+            "cache-control",
+            axum::http::HeaderValue::from_static("no-store"),
+        );
     }
     if private {
         let headers = response.headers_mut();
-        headers.insert("referrer-policy", axum::http::HeaderValue::from_static("no-referrer"));
+        headers.insert(
+            "referrer-policy",
+            axum::http::HeaderValue::from_static("no-referrer"),
+        );
     }
     response
 }
@@ -195,7 +229,10 @@ enum Attempt {
 impl LoginGuard {
     fn attempt(&mut self, client: &str, valid: bool, now: Instant) -> Attempt {
         self.fails.retain(|_, q| {
-            while q.front().is_some_and(|t| now.duration_since(*t) >= FAIL_WINDOW) {
+            while q
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= FAIL_WINDOW)
+            {
                 q.pop_front();
             }
             !q.is_empty()
@@ -224,13 +261,21 @@ pub fn client_ip(st: &Shared, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
         let list = headers.get("x-forwarded-for")?.to_str().ok()?;
         list.rsplit(',').next()?.trim().parse().ok()
     };
-    st.cfg.trust_proxy.then(forwarded).flatten().unwrap_or(addr.ip())
+    st.cfg
+        .trust_proxy
+        .then(forwarded)
+        .flatten()
+        .unwrap_or(addr.ip())
 }
 
 pub fn check_login(st: &Shared, ip: IpAddr, password: &str) -> Result<(), AppError> {
     let client = client_key(ip);
     let valid = ct_eq(password.as_bytes(), st.cfg.app_password.as_bytes());
-    let attempt = st.logins.lock().unwrap().attempt(&client, valid, Instant::now());
+    let attempt = st
+        .logins
+        .lock()
+        .unwrap()
+        .attempt(&client, valid, Instant::now());
     match attempt {
         Attempt::Accepted => Ok(()),
         Attempt::Wrong => {
@@ -250,11 +295,16 @@ pub fn confirm_password(st: &Shared, ip: IpAddr, password: Option<&str>) -> Resu
         return Ok(());
     }
     let Some(password) = password.filter(|p| !p.is_empty()) else {
-        return Err(AppError(StatusCode::FORBIDDEN, "Masukkan password dashboard.".into()));
+        return Err(AppError(
+            StatusCode::FORBIDDEN,
+            "Masukkan password dashboard.".into(),
+        ));
     };
     check_login(st, ip, password).map_err(|e| match e.0 {
         // The session is still valid, so this must not look like an expired one.
-        StatusCode::UNAUTHORIZED => AppError(StatusCode::FORBIDDEN, "Password dashboard salah.".into()),
+        StatusCode::UNAUTHORIZED => {
+            AppError(StatusCode::FORBIDDEN, "Password dashboard salah.".into())
+        }
         _ => e,
     })
 }
@@ -278,15 +328,27 @@ mod tests {
         let mut guard = LoginGuard::default();
         assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
         for i in 0..MAX_FAILS_TOTAL {
-            assert_eq!(guard.attempt(&format!("bot-{i}"), false, now), Attempt::Wrong);
+            assert_eq!(
+                guard.attempt(&format!("bot-{i}"), false, now),
+                Attempt::Wrong
+            );
         }
         assert_eq!(guard.attempt("new", true, now), Attempt::Blocked);
         assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
-        assert_eq!(guard.attempt("new", true, now + FAIL_WINDOW), Attempt::Accepted);
+        assert_eq!(
+            guard.attempt("new", true, now + FAIL_WINDOW),
+            Attempt::Accepted
+        );
         // One address still has its own, lower limit, also when it is known.
         for _ in 0..MAX_FAILS {
-            assert_eq!(guard.attempt("owner", false, now + FAIL_WINDOW), Attempt::Wrong);
+            assert_eq!(
+                guard.attempt("owner", false, now + FAIL_WINDOW),
+                Attempt::Wrong
+            );
         }
-        assert_eq!(guard.attempt("owner", true, now + FAIL_WINDOW), Attempt::Blocked);
+        assert_eq!(
+            guard.attempt("owner", true, now + FAIL_WINDOW),
+            Attempt::Blocked
+        );
     }
 }

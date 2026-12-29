@@ -124,7 +124,13 @@ impl Gcp {
 
     async fn read_info(&self) -> Option<VmInfo> {
         let project = self.md_get("project/project-id").await.ok()?;
-        let zone = self.md_get("instance/zone").await.ok()?.rsplit('/').next()?.to_string();
+        let zone = self
+            .md_get("instance/zone")
+            .await
+            .ok()?
+            .rsplit('/')
+            .next()?
+            .to_string();
         let name = self.md_get("instance/name").await.ok()?;
         let machine_type = self
             .md_get("instance/machine-type")
@@ -147,10 +153,10 @@ impl Gcp {
     }
 
     async fn access_token(&self) -> Result<String, String> {
-        if let Some((t, exp)) = self.token.lock().unwrap().clone() {
-            if exp - 60.0 > db::now() {
-                return Ok(t);
-            }
+        if let Some((t, exp)) = self.token.lock().unwrap().clone()
+            && exp - 60.0 > db::now()
+        {
+            return Ok(t);
         }
         let txt = self
             .md_get("instance/service-accounts/default/token")

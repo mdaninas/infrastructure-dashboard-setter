@@ -33,7 +33,10 @@ fn gzip(hash: [u8; 32], data: &[u8]) -> Option<Vec<u8>> {
 
 /// Fonts and photos are already compressed.
 fn compressible(mime: &str) -> bool {
-    mime.starts_with("text/") || mime == "image/svg+xml" || mime.ends_with("javascript") || mime.ends_with("json")
+    mime.starts_with("text/")
+        || mime == "image/svg+xml"
+        || mime.ends_with("javascript")
+        || mime.ends_with("json")
 }
 
 fn accepts_gzip(headers: &HeaderMap) -> bool {
@@ -44,9 +47,12 @@ fn accepts_gzip(headers: &HeaderMap) -> bool {
         .flat_map(|v| v.split(','))
         .any(|item| {
             let mut parts = item.split(';').map(str::trim);
-            let gzip = parts.next().is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
+            let gzip = parts
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gzip"));
             let refused = parts.any(|p| {
-                p.strip_prefix("q=").is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0))
+                p.strip_prefix("q=")
+                    .is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q == 0.0))
             });
             gzip && !refused
         })
@@ -88,18 +94,25 @@ pub async fn serve(uri: Uri, headers: HeaderMap) -> Response {
     let mut response = if unchanged(&headers, &etag) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        let packed = (packable && accepts_gzip(&headers)).then(|| gzip(hash, &file.data)).flatten();
+        let packed = (packable && accepts_gzip(&headers))
+            .then(|| gzip(hash, &file.data))
+            .flatten();
         let encoded = packed.is_some();
         let body = packed.unwrap_or_else(|| file.data.into_owned());
         let mut response = ([(header::CONTENT_TYPE, mime.as_ref())], body).into_response();
         if encoded {
-            response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            response
+                .headers_mut()
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         }
         response
     };
     let out = response.headers_mut();
     out.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    out.insert(header::ETAG, HeaderValue::from_str(&etag).expect("hex etag"));
+    out.insert(
+        header::ETAG,
+        HeaderValue::from_str(&etag).expect("hex etag"),
+    );
     if packable {
         out.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
@@ -112,22 +125,36 @@ mod tests {
     use axum::body::to_bytes;
     use std::io::Read;
 
-    async fn get(path: &'static str, headers: &[(header::HeaderName, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-        let headers = headers.iter().map(|(k, v)| (k.clone(), v.parse().unwrap())).collect();
+    async fn get(
+        path: &'static str,
+        headers: &[(header::HeaderName, &str)],
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let headers = headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.parse().unwrap()))
+            .collect();
         let (parts, body) = serve(Uri::from_static(path), headers).await.into_parts();
-        (parts.status, parts.headers, to_bytes(body, usize::MAX).await.unwrap().to_vec())
+        (
+            parts.status,
+            parts.headers,
+            to_bytes(body, usize::MAX).await.unwrap().to_vec(),
+        )
     }
 
     #[tokio::test]
     async fn text_is_compressed_only_for_browsers_that_ask() {
-        let (_, plain_headers, plain) = get("/js/app.js", &[(header::ACCEPT_ENCODING, "br, gzip;q=0")]).await;
+        let (_, plain_headers, plain) =
+            get("/js/app.js", &[(header::ACCEPT_ENCODING, "br, gzip;q=0")]).await;
         assert!(!plain_headers.contains_key(header::CONTENT_ENCODING));
-        let (_, headers, packed) = get("/js/app.js", &[(header::ACCEPT_ENCODING, "br, gzip")]).await;
+        let (_, headers, packed) =
+            get("/js/app.js", &[(header::ACCEPT_ENCODING, "br, gzip")]).await;
         assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
         assert_eq!(headers[header::VARY], "Accept-Encoding");
         assert!(packed.len() * 2 < plain.len());
         let mut text = Vec::new();
-        flate2::read::GzDecoder::new(&packed[..]).read_to_end(&mut text).unwrap();
+        flate2::read::GzDecoder::new(&packed[..])
+            .read_to_end(&mut text)
+            .unwrap();
         assert_eq!(text, plain);
         let (_, headers, _) = get("/img/orbit.webp", &[(header::ACCEPT_ENCODING, "gzip")]).await;
         assert!(!headers.contains_key(header::CONTENT_ENCODING));

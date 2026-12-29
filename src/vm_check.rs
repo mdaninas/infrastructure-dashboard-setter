@@ -195,8 +195,15 @@ struct Availability {
 }
 /// A Spot VM uses the standard quota until Google grants the project a separate one. From
 /// then on it can use only that one.
-fn availability(regional: &Value, global: &Value, name: &str, spot: bool) -> ApiResult<Availability> {
-    let own = quota(regional, &format!("PREEMPTIBLE_{name}")).ok().filter(|q| spot && q.limit > 0.0);
+fn availability(
+    regional: &Value,
+    global: &Value,
+    name: &str,
+    spot: bool,
+) -> ApiResult<Availability> {
+    let own = quota(regional, &format!("PREEMPTIBLE_{name}"))
+        .ok()
+        .filter(|q| spot && q.limit > 0.0);
     let spot = own.is_some();
     let regional = match own {
         Some(quota) => quota,
@@ -241,7 +248,13 @@ fn region(zone: &str) -> ApiResult<&str> {
         .ok_or_else(|| bad("Zona tidak didukung."))
 }
 
-pub async fn require_gpu(st: &Shared, project: &str, zone: &str, machine: &str, spot: bool) -> ApiResult<()> {
+pub async fn require_gpu(
+    st: &Shared,
+    project: &str,
+    zone: &str,
+    machine: &str,
+    spot: bool,
+) -> ApiResult<()> {
     let Some(name) = metric(machine)? else {
         return Ok(());
     };
