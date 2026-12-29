@@ -124,6 +124,31 @@ async fn security_headers(
     response
 }
 
+/// Ctrl+C, a container or service that stops, or a terminal that closes.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM");
+        // nohup starts a program with this signal ignored. Keep that choice.
+        let keeps_running = std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                let mask = s.lines().find_map(|l| l.strip_prefix("SigIgn:"))?.trim().to_owned();
+                u64::from_str_radix(&mask, 16).ok()
+            })
+            .is_some_and(|mask| mask & 1 == 1);
+        let mut closed = signal(SignalKind::hangup()).expect("SIGHUP");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+            _ = closed.recv(), if !keeps_running => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -204,18 +229,27 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("gagal bind port");
-    axum::serve(
+    let stopping = Arc::new(tokio::sync::Notify::new());
+    let serving = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown({
-        let state = state.clone();
+        let (state, stopping) = (state.clone(), stopping.clone());
         async move {
-            let _ = tokio::signal::ctrl_c().await;
+            stop_signal().await;
             state.answers.stop_all();
+            stopping.notify_one();
         }
-    })
-    .await
-    .unwrap();
+    });
+    // Docker kills a container after 10 seconds, so a slow request cannot hold the exit.
+    let limit = async {
+        stopping.notified().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    };
+    tokio::select! {
+        result = serving.into_future() => result.unwrap(),
+        _ = limit => {}
+    }
     state.answers.finished().await;
 }

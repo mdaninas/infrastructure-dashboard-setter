@@ -9,14 +9,16 @@
 | **LLM VM** | Deploy and manage models on [Compute Engine](compute-engine-models.md#deploy-a-model-to-compute-engine) and [Cloud Run](cloud-run.md#deploy-to-cloud-run), [estimate model requirements](compute-engine-models.md#estimate-model-requirements), and open their chats. |
 | **Provider** | Connect Hugging Face or another OpenAI-compatible server, test it, and open a chat. |
 | **Server** | Monitor the dashboard server's CPU, memory, disk and GPU, and configure optional VM power controls. Hidden from the navigation in Cloud Shell, where **Pengaturan** links to it. |
-| **Pengaturan** | Choose the system, light or dark theme, [back up and restore data](#back-up-and-restore-data), [check for a new version](#check-for-a-new-version), and sign out. |
+| **Pengaturan** | Choose the system, light or dark theme, [back up and restore data](#back-up-and-restore-data), [get a notice when a VM is ready](#get-a-notice-when-a-vm-is-ready), [check for a new version](#check-for-a-new-version), and sign out. |
 
 Chat has no navigation entry. Select **Buka Chat** on a deployment in **LLM VM** to open its own conversation history. For external models, use **Provider → Buka Chat**. The message box stays closed until a VM, Cloud Run model, or connected provider can answer.
 
-An answer belongs to the server. You can open another page or close the tab while the model writes, and the finished answer is in the conversation when you return. Only the stop button ends it early. If you stop the dashboard with Ctrl+C, the part written so far is kept.
+An answer belongs to the server. You can open another page or close the tab while the model writes, and the finished answer is in the conversation when you return. Only the stop button ends it early. If you stop the dashboard with Ctrl+C, close its terminal or stop its container, the part written so far is kept.
 
 - An answer can take up to an hour. It ends sooner when the model sends nothing for 10 minutes.
 - Photos are reduced to at most 1,600 pixels on the longest side before they are sent. Photos in older chats are reduced the next time you send a message there. A conversation can hold about 30 MB.
+- The same chat can be open in two tabs. If one is behind, sending from it loads the newer messages first and keeps your text in the message box, so nothing is overwritten.
+- The search button in the chat history (Ctrl or ⌘ + K) finds titles and message text. **•••** → **Sematkan di atas** keeps a chat at the top of the list.
 
 Usage rings on **Server** turn amber at 75% and red at 90%. On phones, the navigation moves to tabs at the bottom, chat history opens from the clock button, and each VM in the inventory appears as a labeled block.
 
@@ -75,6 +77,10 @@ Open **Pengaturan → Cadangan data**. **Cadangkan data** asks for your dashboar
 - Cloud Run models are restored only into a dashboard that has none of its own.
 - A backup can hold up to 256 MB.
 
+## Get a notice when a VM is ready
+
+Setting up a model VM can take a while. The dashboard shows a notice when a VM it is setting up becomes ready or fails, on any page. To also get a browser notification while you use another tab, select **Pengaturan → Notifikasi VM → Aktifkan notifikasi**, or **Beri tahu saat siap** on the card of the new VM. The dashboard tab must stay open. It needs HTTPS or localhost, and Chrome on Android does not support it.
+
 ## Check for a new version
 
 **Pengaturan → Versi** shows the installed release. When a newer one exists, the settings icon gets a red dot and the panel shows how to update. In Cloud Shell, press Ctrl+C and run `python3 ~/cloudshell.py --update`. On a VM, follow [Update and back up](host-on-vm.md#update-and-back-up). The dashboard never updates itself.
@@ -96,7 +102,23 @@ Both settings work while the dashboard and Cloud Shell are closed. A stopped VM 
 - The VM stops even while it is in use.
 - The countdown restarts each time the VM starts. **Nyalakan** lets you pick a different limit first.
 - Google changes the limit only on a stopped VM. To extend a running VM, stop it and start it with a new limit.
+- The limit of a [Spot VM](#use-a-spot-vm) is fixed when you create it.
 - The VM card and **Daftar VM** show the stop time, including limits set in the Google Cloud console.
+
+## Use a Spot VM
+
+**Pakai Spot VM supaya lebih murah** in both VM forms creates a [Spot VM](https://docs.cloud.google.com/compute/docs/instances/spot). Google offers these at up to 91% off, but can stop one at any time when it needs the capacity, and does not guarantee that one is available.
+
+- The disk is kept and still billed. When Google takes the VM back, its card says so and **Nyalakan** starts it again if there is capacity. It does not restart by itself, and an answer that was being written ends early.
+- The form shows the standard price as an upper limit, because Spot prices change. **Daftar VM** shows a dash instead of a cost.
+- A Spot GPU uses your standard GPU quota. Once Google has granted the project a separate Spot (preemptible) quota, only that one counts, and the form checks it. **Ajukan kenaikan kuota** requests the standard quota.
+- The choice is fixed when you create the VM.
+
+## Read the startup log
+
+**Lihat log** on a VM card shows what the VM wrote while it started, which helps when it shows **Gagal**. It displays the lines of the setup script. **Tampilkan semua baris** adds those of the operating system. For model VMs created with this release or later, a failed setup also adds the last lines of the model server. The VM's API key and signed download links are removed.
+
+The log comes from the [serial console](https://docs.cloud.google.com/compute/docs/troubleshooting/viewing-serial-port-output), of which Google keeps the last 1 MB. The account needs `compute.instances.getSerialPortOutput`.
 
 ## Create a VM without a model
 

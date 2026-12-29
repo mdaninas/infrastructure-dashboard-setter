@@ -54,6 +54,8 @@ pub struct Create {
     monitoring: bool,
     #[serde(default)]
     max_run: u32,
+    #[serde(default)]
+    spot: bool,
     confirm: bool,
 }
 
@@ -79,8 +81,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
     validate(input)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image,monitoring,max_run)
-        VALUES(?,?,?,?,?,?,?,'','',?,'native',?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,task,image,monitoring,max_run,spot)
+        VALUES(?,?,?,?,?,?,?,'','',?,'native',?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -92,7 +94,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str) -> ApiResult<Value> {
             db::now(),
             input.image,
             input.monitoring,
-            input.max_run
+            input.max_run,
+            input.spot
         ],
     )?;
     if count == 0 {
@@ -108,7 +111,7 @@ pub async fn create(State(st): State<Shared>, Json(input): Json<Create>) -> Repl
     if input.project != project {
         return Err(host_error());
     }
-    crate::vm_check::require_gpu(&st, &project, &input.zone, &input.machine).await?;
+    crate::vm_check::require_gpu(&st, &project, &input.zone, &input.machine, input.spot).await?;
     enqueue(&st.db, &input, &account).map(Json)
 }
 
@@ -126,6 +129,7 @@ mod tests {
             image: "debian-13".into(),
             monitoring: false,
             max_run: 0,
+            spot: false,
             confirm: true,
         }
     }

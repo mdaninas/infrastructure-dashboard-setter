@@ -1,5 +1,6 @@
 use super::*;
 use rusqlite::params;
+use std::borrow::Cow;
 
 #[derive(Default, Deserialize)]
 pub(super) struct Conversation {
@@ -9,6 +10,51 @@ pub(super) struct Conversation {
     params: Option<Value>,
     messages: Option<Vec<Value>>,
     pinned: Option<bool>,
+    seen: Option<Seen>,
+}
+
+/// What the browser last read from the server. Another tab may have written since then.
+#[derive(Deserialize)]
+struct Seen {
+    count: usize,
+    /// Text of the last message. A new answer to the same question keeps the count.
+    last: String,
+}
+
+fn check_seen(seen: Option<&Seen>, messages: &[Value]) -> ApiResult<()> {
+    let same = |seen: &Seen| {
+        seen.count == messages.len()
+            && messages.last().map_or(String::new(), |m| text_of(&m["content"])) == seen.last
+    };
+    if seen.is_none_or(same) { Ok(()) } else { Err(changed()) }
+}
+
+fn changed() -> AppError {
+    AppError(
+        StatusCode::CONFLICT,
+        "Percakapan ini berubah di tab lain. Muat ulang halaman.".into(),
+    )
+}
+
+/// The same text as textContent() in the browser.
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::Array(parts) => {
+            let texts = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str());
+            texts.collect::<Vec<_>>().join("\n")
+        }
+        content => content.as_str().unwrap_or_default().into(),
+    }
+}
+
+fn stored_messages(conn: &rusqlite::Connection, id: &str) -> ApiResult<Vec<Value>> {
+    let stored: String = conn
+        .query_row("SELECT messages FROM conversations WHERE id=?1", [id], |r| r.get(0))
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => not_found("Percakapan tidak ditemukan"),
+            e => e.into(),
+        })?;
+    serde_json::from_str(&stored).map_err(|_| bad("Percakapan tersimpan tidak dapat dibaca."))
 }
 
 impl Conversation {
@@ -39,6 +85,69 @@ fn unpack(mut row: Value) -> Value {
 #[derive(Deserialize)]
 pub(super) struct Scope {
     vm: Option<String>,
+}
+
+/// Only the text of a message. Photos are skipped without copying them.
+#[derive(Deserialize)]
+struct Searched<'a> {
+    #[serde(borrow, default)]
+    content: Content<'a>,
+}
+
+#[derive(Default)]
+struct Content<'a>(Vec<Cow<'a, str>>);
+
+#[derive(Deserialize)]
+struct Part<'a> {
+    #[serde(borrow, default)]
+    text: Option<Cow<'a, str>>,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Content<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> serde::de::Visitor<'de> for Read {
+            type Value = Content<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("text or parts")
+            }
+            fn visit_borrowed_str<E>(self, text: &'de str) -> Result<Self::Value, E> {
+                Ok(Content(vec![Cow::Borrowed(text)]))
+            }
+            fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
+                Ok(Content(vec![Cow::Owned(text.into())]))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut parts: A) -> Result<Self::Value, A::Error> {
+                let mut all = Vec::new();
+                while let Some(part) = parts.next_element::<Part>()? {
+                    all.extend(part.text);
+                }
+                Ok(Content(all))
+            }
+        }
+        input.deserialize_any(Read)
+    }
+}
+
+/// The words around the first match, on one line.
+fn excerpt(text: &str, query: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    // Lowercase can change the length of a few letters, so count characters.
+    let at = lower[..lower.find(query)?].chars().count();
+    let from = at.saturating_sub(30);
+    let part: String = text.chars().skip(from).take(120).collect();
+    let line = part.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if from > 0 { format!("…{line}") } else { line })
+}
+
+fn found_in(messages: &str, query: &str) -> Option<String> {
+    let messages: Vec<Searched> = serde_json::from_str(messages).ok()?;
+    messages.iter().flat_map(|m| &m.content.0).find_map(|text| excerpt(text, query))
+}
+
+#[derive(Deserialize)]
+pub(super) struct Search {
+    q: Option<String>,
 }
 
 type Target = (String, String);
@@ -84,7 +193,11 @@ fn bind(body: &mut Conversation, target: Option<&Target>) -> ApiResult<()> {
 const FILTER: &str =
     "((?1 IS NULL AND COALESCE(provider_id,'') NOT GLOB 'gcp-vm-*') OR provider_id=?1)";
 
-pub(super) async fn list(State(st): State<Shared>, Query(scope): Query<Scope>) -> Reply {
+pub(super) async fn list(
+    State(st): State<Shared>,
+    Query(scope): Query<Scope>,
+    Query(search): Query<Search>,
+) -> Reply {
     let target = scope.target(&st, false).await?;
     let rows = st.db.query(
         &format!(
@@ -93,7 +206,29 @@ pub(super) async fn list(State(st): State<Shared>, Query(scope): Query<Scope>) -
         ),
         [target.map(|t| t.0)],
     )?;
-    Ok(Json(Value::Array(rows.into_iter().map(unpack).collect())))
+    let mut rows: Vec<Value> = rows.into_iter().map(unpack).collect();
+    let query = search.q.unwrap_or_default().trim().to_lowercase();
+    if !query.is_empty() {
+        rows = tokio::task::spawn_blocking(move || matching(&st.db, rows, &query))
+            .await
+            .map_err(|_| bad("Pencarian gagal."))??;
+    }
+    Ok(Json(Value::Array(rows)))
+}
+
+/// Reads one conversation at a time, so other requests can use the database in between.
+fn matching(db: &db::Db, rows: Vec<Value>, query: &str) -> ApiResult<Vec<Value>> {
+    let mut found = Vec::new();
+    for mut row in rows {
+        let saved = db.query_one("SELECT messages FROM conversations WHERE id=?", [row["id"].as_str()])?;
+        let excerpt = saved.and_then(|r| found_in(r["messages"].as_str()?, query));
+        let titled = row["title"].as_str().is_some_and(|t| t.to_lowercase().contains(query));
+        if titled || excerpt.is_some() {
+            row["excerpt"] = json!(excerpt);
+            found.push(row);
+        }
+    }
+    Ok(found)
 }
 
 pub(super) async fn detail(
@@ -177,6 +312,7 @@ pub(super) struct Turn {
     keep: usize,
     #[serde(default)]
     pub(super) add: Vec<Value>,
+    seen: Option<Seen>,
     /// For models that answer each question on its own.
     #[serde(default)]
     last_only: bool,
@@ -192,19 +328,10 @@ pub(super) fn take_turn(
     turn: Turn,
 ) -> ApiResult<Vec<Value>> {
     let messages = db.transaction(|conn| {
-        let stored: String = conn
-            .query_row("SELECT messages FROM conversations WHERE id=?1", [id], |r| r.get(0))
-            .map_err(|e| match e {
-                rusqlite::Error::QueryReturnedNoRows => not_found("Percakapan tidak ditemukan"),
-                e => e.into(),
-            })?;
-        let mut messages: Vec<Value> = serde_json::from_str(&stored)
-            .map_err(|_| bad("Percakapan tersimpan tidak dapat dibaca."))?;
+        let mut messages = stored_messages(conn, id)?;
+        check_seen(turn.seen.as_ref(), &messages)?;
         if turn.keep > messages.len() {
-            return Err(AppError(
-                StatusCode::CONFLICT,
-                "Percakapan ini berubah di tab lain. Muat ulang halaman.".into(),
-            ));
+            return Err(changed());
         }
         messages.truncate(turn.keep);
         messages.extend(turn.add);
@@ -255,12 +382,20 @@ pub(super) async fn update(
         return Err(crate::answers::busy());
     }
     let with_messages = body.messages.is_some();
-    let row = st.db.query_one(
+    let seen = body.seen.take();
+    let row = st.db.transaction(|conn| {
+        if with_messages && seen.is_some() {
+            check_seen(seen.as_ref(), &stored_messages(conn, &id)?)?;
+        }
+        ApiResult::Ok(db::rows(conn,
         &format!("UPDATE conversations SET title=COALESCE(?3,title),provider_id=COALESCE(?4,provider_id),
          model=COALESCE(?5,model),params=COALESCE(?6,params),messages=COALESCE(?7,messages),
-         pinned=COALESCE(?8,pinned),updated_at=?9 WHERE {FILTER} AND id=?2 RETURNING *"),
+         pinned=COALESCE(?8,pinned),updated_at=CASE WHEN ?7 IS NULL THEN updated_at ELSE ?9 END WHERE {FILTER} AND id=?2 RETURNING *"),
         params![target.map(|t|t.0),id,body.title,body.provider_id,body.model,body.params.map(|v| v.to_string()),
-                body.messages.map(|v| json!(v).to_string()),body.pinned,db::now()])?
+                body.messages.map(|v| json!(v).to_string()),body.pinned,db::now()])?)
+    })?
+        .into_iter()
+        .next()
         .ok_or_else(|| not_found("Percakapan tidak ditemukan"))?;
     let mut row = unpack(row);
     if !with_messages {
@@ -324,8 +459,31 @@ mod tests {
         assert!(take_turn(&db, "c", "p", "m", &params, turn(2, json!([]))).is_err());
         assert!(take_turn(&db, "missing", "p", "m", &params, turn(0, json!([next]))).is_err());
         assert_eq!(unpack(db.query_one("SELECT * FROM conversations", []).unwrap().unwrap()), row);
+        // A tab that has not seen the latest messages cannot replace them.
+        let stale = |count: usize, last: &str| {
+            let turn = json!({"keep":2,"add":[next],"seen":{"count":count,"last":last}});
+            take_turn(&db, "c", "p", "m", &params, serde_json::from_value(turn).unwrap())
+        };
+        assert_eq!(stale(2, "one").unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(stale(3, "again").unwrap_err().0, StatusCode::CONFLICT);
+        assert_eq!(unpack(db.query_one("SELECT * FROM conversations", []).unwrap().unwrap()), row);
+        assert_eq!(stale(3, "edited").unwrap().len(), 4);
         let last = Turn { last_only: true, ..turn(3, json!([])) };
-        assert_eq!(take_turn(&db, "c", "p", "m", &json!({}), last).unwrap(), [edited]);
+        assert_eq!(take_turn(&db, "c", "p", "m", &json!({}), last).unwrap(), [next]);
+    }
+
+    #[test]
+    fn search_reads_message_text_but_not_photos() {
+        let messages = json!([
+            {"role":"user","content":[{"type":"text","text":"Jelaskan \"Resep\" ini"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,soto"}}]},
+            {"role":"assistant","content":format!("{} Masak SOTO Ayam", "kata ".repeat(40)),"reasoning":"rahasia"},
+        ]).to_string();
+        assert_eq!(found_in(&messages, "\"resep\"").unwrap(), "Jelaskan \"Resep\" ini");
+        let found = found_in(&messages, "soto").unwrap();
+        assert!(found.starts_with('…') && found.ends_with("Masak SOTO Ayam"), "{found}");
+        assert!(found_in(&messages, "base64").is_none() && found_in(&messages, "rahasia").is_none());
+        assert_eq!(excerpt("İİİ kopi", "kopi").unwrap(), "İİİ kopi");
     }
 
     #[test]

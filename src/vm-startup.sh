@@ -17,7 +17,12 @@ report() {
   curl -fsS --max-time 5 --retry 2 -H 'Metadata-Flavor: Google' -X PUT --data "$1" \
     http://metadata.google.internal/computeMetadata/v1/instance/guest-attributes/llmd/stage >/dev/null
 }
-trap 'report "failed-$stage"' ERR
+# The dashboard shows the serial console, so add what the model server said.
+failed() {
+  report "failed-$stage" || true
+  docker logs --tail 60 llmd 2>&1 || true
+}
+trap failed ERR
 report "$stage"
 # The idle check treats a locked file as activity. The lock ends with this script.
 mkdir -p /run/llmd /var/lib/llmd

@@ -1,6 +1,6 @@
 import { api, el, group, guarded, button, field, opt, dialog, heading, notify, httpLink, chips, copyText, statusPill } from '../ui.js';
-import { agentOption, costDetails, inRegion, labels, limitCost, limitField, limitSelect, powerDialog, quotaDetails,
-  readyToDeploy, stopLabel, vmCost, vmPricing } from './compute.js';
+import { agentOption, costDetails, inRegion, labels, limitCost, limitField, limitSelect, logDialog, powerDialog, quotaDetails,
+  readyToDeploy, spotCost, spotOption, stopLabel, vmCost, vmPricing } from './compute.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
 const route = '/cloud/native-vms';
@@ -63,6 +63,7 @@ export function nativePage(view, ctx) {
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));
+      if (row.provisioned && row.status !== 'stopped') actions.append(button('Lihat log', 'text', () => logDialog(row, signal), 'small'));
       actions.append(button(labels.delete, 'trash',
         () => powerDialog(row, 'delete', { signal, done: refresh }), 'small icon-only quiet danger'));
     }
@@ -72,7 +73,7 @@ export function nativePage(view, ctx) {
     return el('article', { class: 'cloud-row' },
       el('div', { class: 'section-head' }, el('h3', {}, row.provisioned ? httpLink(link, row.name) : row.name),
         statusPill(row.status, stages[row.status])),
-      chips(image, row.zone, row.machine, row.disk + ' GB', row.monitoring && 'Ops Agent',
+      chips(image, row.zone, row.machine, row.disk + ' GB', !!row.spot && 'Spot', row.monitoring && 'Ops Agent',
         row.status !== 'stopped' && stopLabel(row.started, row.max_run)),
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       row.status === 'ready' ? el('code', { class: 'vm-ssh' }, sshCommand(row)) : null,
@@ -92,6 +93,7 @@ export function nativePage(view, ctx) {
     const plan = el('div', { class: 'vm-estimate', 'aria-live': 'polite' });
     const limit = limitSelect(0);
     const monitoring = el('input', { type: 'checkbox' });
+    const spot = el('input', { type: 'checkbox', onchange: () => checkCloud() });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM');
     const form = el('form', { class: 'stack vm-form' },
@@ -100,7 +102,7 @@ export function nativePage(view, ctx) {
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Sistem operasi', image)),
       el('div', { class: 'form-grid' }, field('Region', region), field('Zona', zone)),
       el('div', { class: 'form-grid' }, field('Mesin', machine), field('Disk boot (GB)', disk)),
-      plan, limitField(limit), agentOption(monitoring, 'Data GPU juga memerlukan driver NVIDIA, yang Anda pasang sendiri.'),
+      plan, limitField(limit), spotOption(spot), agentOption(monitoring, 'Data GPU juga memerlukan driver NVIDIA, yang Anda pasang sendiri.'),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta aturan firewall SSH melalui IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
@@ -143,7 +145,7 @@ export function nativePage(view, ctx) {
       const send = (path, body) => api(path, { method: 'POST', body, signal: controller.signal });
       try {
         if (enable) await send('/cloud/vm-check/enable', { project, confirm: true });
-        const result = await send('/cloud/vm-check', { project, machine: current.machine, zone: zone.value });
+        const result = await send('/cloud/vm-check', { project, machine: current.machine, zone: zone.value, spot: spot.checked });
         if (!controller.signal.aborted) check = result;
       } catch (err) {
         if (!controller.signal.aborted) check = { error: err.message };
@@ -188,7 +190,8 @@ export function nativePage(view, ctx) {
         ...(current.gpu ? [el('small', {}, 'Driver NVIDIA tidak dipasang otomatis.')] : []),
         el('div', { class: 'vm-check' },
           ...(valid ? [] : [el('p', { class: 'inline-error' }, 'Pilih disk ' + limits.min + '–' + limits.max + ' GB.')]),
-          ...(cost ? [...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value))] : []),
+          ...(cost ? [...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value)),
+            spot.checked ? el('small', {}, spotCost) : null].filter(Boolean) : []),
           ...(!project ? [] : check ? checkDetails()
             : [current.gpu ? 'Memeriksa harga dan kuota GPU di GCP…' : 'Mengambil harga dari GCP…'])));
     }
@@ -202,7 +205,7 @@ export function nativePage(view, ctx) {
       if (!project || submit.disabled || saving || !form.reportValidity()) return;
       const body = { project, name: name.value, zone: zone.value, machine: current.machine,
         disk: disk.valueAsNumber, image: image.value, monitoring: monitoring.checked,
-        max_run: Number(limit.value), confirm: consent.checked };
+        max_run: Number(limit.value), spot: spot.checked, confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

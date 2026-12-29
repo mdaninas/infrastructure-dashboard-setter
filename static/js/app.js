@@ -19,6 +19,7 @@ import { nativePage } from './pages/native.js';
 import { backupPanel } from './pages/backup.js';
 import { releasePanel } from './pages/release.js';
 import { orb } from './orb.js';
+import { alertsPanel, vmWatcher } from './alerts.js';
 
 const root = document.querySelector('#app');
 const nav = [
@@ -36,10 +37,13 @@ let auth = {},
   generation = 0,
   historyVersion = 0,
   vmTimer,
+  watchTimer,
   serverLink,
   themeControl;
 let historyHost,
   historyRows = [],
+  found = null, // Matches in message text for the current search, or null.
+  searchTimer,
   historySearch,
   searchButton,
   providerCount,
@@ -137,8 +141,10 @@ function paintHistory() {
   if (!historyHost) return;
   const { id, page, vm } = current();
   const query = historySearch.hidden ? '' : historySearch.value.trim().toLocaleLowerCase('id');
+  const text = query && found?.query === query ? found.rows : [];
+  const excerpts = new Map(text.map((c) => [c.id, c.excerpt]));
   const rows = historyRows.filter((c) =>
-    (c.title || 'Percakapan').toLocaleLowerCase('id').includes(query)
+    excerpts.has(c.id) || (c.title || 'Percakapan').toLocaleLowerCase('id').includes(query)
   );
   historyHost.replaceChildren(
     ...(rows.length
@@ -151,12 +157,32 @@ function paintHistory() {
               'aria-current': page === 'chat' && c.id === id ? 'page' : null,
               title: c.title
             },
-            icon('clock', 14),
-            el('span', {}, c.title || 'Percakapan')
+            c.pinned ? el('span', { class: 'history-pin', role: 'img', 'aria-label': 'Disematkan' }, icon('pin', 13)) : null,
+            el('span', { class: 'history-name' }, c.title || 'Percakapan',
+              excerpts.get(c.id) ? el('small', {}, excerpts.get(c.id)) : null)
           )
         )
-      : [el('p', { class: 'history-empty' }, query ? 'Riwayat tidak ditemukan.' : 'Belum ada percakapan')])
+      : [el('p', { class: 'history-empty', role: 'status' }, !query ? 'Belum ada percakapan'
+          : found?.query === query ? 'Riwayat tidak ditemukan.' : 'Mencari…')])
   );
+}
+// Titles match right away. The text of the messages is searched on the server.
+function searchMessages() {
+  paintHistory();
+  clearTimeout(searchTimer);
+  const query = historySearch.value.trim().toLocaleLowerCase('id');
+  if (!query || found?.query === query) return;
+  const { vm } = current();
+  searchTimer = setTimeout(async () => {
+    const own = searchTimer;
+    let rows = [];
+    try {
+      rows = await api('/conversations?q=' + encodeURIComponent(query) + (vm ? '&vm=' + idPath(vm) : ''));
+    } catch {}
+    if (own !== searchTimer || current().vm !== vm) return;
+    found = { query, rows };
+    paintHistory();
+  }, 250);
 }
 function searchHistory(open) {
   if (open && narrowScreen.matches) setDrawer(true);
@@ -178,7 +204,8 @@ async function refreshHistory() {
   const rows = await api('/conversations' + scopeQuery(vm));
   if (version === historyVersion && current().vm === vm) {
     historyRows = rows;
-    paintHistory();
+    found = null;
+    searchMessages();
   }
 }
 async function fetchProviders() {
@@ -248,6 +275,7 @@ function settingsPage(signal) {
   return [
     heading('Pengaturan', 'Atur tampilan dan simpan data dashboard.'),
     panel('Tema', options),
+    alertsPanel(),
     backupPanel(),
     releasePanel(signal),
     // In Cloud Shell the page has no navigation entry.
@@ -284,6 +312,8 @@ async function renderPage() {
   }
   historyVersion++;
   historyRows = [];
+  found = null;
+  clearTimeout(searchTimer);
   historySearch.value = '';
   historySearch.hidden = true;
   searchButton.setAttribute('aria-expanded', 'false');
@@ -340,6 +370,7 @@ async function renderPage() {
 function shell() {
   const session = ++generation;
   clearInterval(vmTimer);
+  clearInterval(watchTimer);
   historySearch = el('input', {
     type: 'search',
     id: 'history-search',
@@ -348,7 +379,7 @@ function shell() {
     'aria-label': 'Cari percakapan',
     placeholder: 'Cari percakapan…',
     hidden: true,
-    oninput: paintHistory,
+    oninput: searchMessages,
     onkeydown: (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -461,6 +492,11 @@ function shell() {
   };
   vmTimer = setInterval(tick, 30000);
   tick();
+  // Outside Google Cloud these lists stay empty.
+  const watch = vmWatcher();
+  const check = () => watch().catch(() => {});
+  watchTimer = setInterval(check, 15000);
+  check();
   guarded(fetchProviders);
   const settingsLink = top.querySelector('[data-page=settings]');
   api('/version').then(({ update }) => {
@@ -476,6 +512,7 @@ function login() {
   clearChatDrafts();
   document.body.classList.remove('drawer-open');
   clearInterval(vmTimer);
+  clearInterval(watchTimer);
   activeRoute?.abort();
   historyRows = [];
   historyVersion++;

@@ -1,0 +1,32 @@
+name: Check dependencies
+
+# A failed run sends the repository owner an email. Nothing is changed or published.
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Check browser libraries and model servers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tests/dependency_check.py
+
+      - name: Check Rust packages
+        if: ${{ !cancelled() }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo install cargo-audit --locked
+          find . -name Cargo.lock -not -path './target/*' -print0 | xargs -0 -n1 cargo audit --file

@@ -15,6 +15,8 @@ pub struct Request {
     project: String,
     zone: String,
     machine: String,
+    #[serde(default)]
+    spot: bool,
 }
 
 // Google Cloud on-demand SKU groups for Linux predefined VMs. These are identifiers,
@@ -188,15 +190,25 @@ struct Availability {
     regional: Quota,
     global: Quota,
     remaining: f64,
+    /// The regional numbers are the separate quota for Spot.
+    spot: bool,
 }
-fn availability(regional: &Value, global: &Value, name: &str) -> ApiResult<Availability> {
-    let regional = quota(regional, name)?;
+/// A Spot VM uses the standard quota until Google grants the project a separate one. From
+/// then on it can use only that one.
+fn availability(regional: &Value, global: &Value, name: &str, spot: bool) -> ApiResult<Availability> {
+    let own = quota(regional, &format!("PREEMPTIBLE_{name}")).ok().filter(|q| spot && q.limit > 0.0);
+    let spot = own.is_some();
+    let regional = match own {
+        Some(quota) => quota,
+        None => quota(regional, name)?,
+    };
     let global = quota(global, "GPUS_ALL_REGIONS")?;
     let remaining = regional.remaining.min(global.remaining);
     Ok(Availability {
         regional,
         global,
         remaining,
+        spot,
     })
 }
 
@@ -207,6 +219,7 @@ async fn quotas(
     token: &str,
     region: &str,
     name: &str,
+    spot: bool,
 ) -> ApiResult<Availability> {
     let url = format!("{compute}/{project}");
     let (regional, global) = tokio::try_join!(
@@ -218,7 +231,7 @@ async fn quotas(
         ),
         google_json(http.get(format!("{url}?fields=quotas")), token)
     )?;
-    availability(&regional, &global, name)
+    availability(&regional, &global, name, spot)
 }
 
 fn region(zone: &str) -> ApiResult<&str> {
@@ -228,18 +241,19 @@ fn region(zone: &str) -> ApiResult<&str> {
         .ok_or_else(|| bad("Zona tidak didukung."))
 }
 
-pub async fn require_gpu(st: &Shared, project: &str, zone: &str, machine: &str) -> ApiResult<()> {
+pub async fn require_gpu(st: &Shared, project: &str, zone: &str, machine: &str, spot: bool) -> ApiResult<()> {
     let Some(name) = metric(machine)? else {
         return Ok(());
     };
     let region = region(zone)?;
     let token = st.cloud_auth.token(None).await.map_err(bad)?;
-    let q = quotas(&st.http, COMPUTE, project, &token, region, name)
+    let q = quotas(&st.http, COMPUTE, project, &token, region, name, spot)
         .await
         .map_err(|e| bad(format!("Gagal memeriksa kuota GPU. {}", e.1)))?;
     if q.remaining < 1.0 {
+        let kind = if q.spot { "PREEMPTIBLE_" } else { "" };
         return Err(bad(format!(
-            "Kuota GPU tidak cukup. Sisa {name} di {region} {}, global {}. Diperlukan 1 GPU.",
+            "Kuota GPU tidak cukup. Sisa {kind}{name} di {region} {}, global {}. Diperlukan 1 GPU.",
             q.regional.remaining, q.global.remaining
         )));
     }
@@ -258,7 +272,7 @@ pub async fn check(State(st): State<Shared>, Json(req): Json<Request>) -> ApiRes
         prices(&st.http, BILLING, &project, &token, region, &choice),
         async {
             match metric(&req.machine)? {
-                Some(name) => quotas(&st.http, COMPUTE, &project, &token, region, name)
+                Some(name) => quotas(&st.http, COMPUTE, &project, &token, region, name, req.spot)
                     .await
                     .map(Some),
                 None => Ok(None),
@@ -342,6 +356,7 @@ mod tests {
             "fake",
             "asia-southeast1",
             "NVIDIA_L4_GPUS",
+            false,
         )
         .await
         .unwrap();
@@ -388,18 +403,26 @@ mod tests {
         let mut r = json!({"quotas":[{"metric":"PREEMPTIBLE_NVIDIA_T4_GPUS","limit":100,"usage":0},
             {"metric":"NVIDIA_T4_GPUS","limit":4,"usage":1}]});
         let mut g = json!({"quotas":[{"metric":"GPUS_ALL_REGIONS","limit":2,"usage":1}]});
-        assert_eq!(availability(&r, &g, name).unwrap().remaining, 1.);
+        assert_eq!(availability(&r, &g, name, false).unwrap().remaining, 1.);
         g["quotas"][0]["usage"] = json!(2);
-        assert_eq!(availability(&r, &g, name).unwrap().remaining, 0.);
+        assert_eq!(availability(&r, &g, name, false).unwrap().remaining, 0.);
         g["quotas"][0]["usage"] = json!(0);
         r["quotas"][1]["usage"] = json!(5);
-        assert_eq!(availability(&r, &g, name).unwrap().remaining, 0.);
-        assert!(availability(&r, &g, "NVIDIA_L4_GPUS").is_err());
-        assert!(availability(&r, &json!({}), name).is_err());
+        assert_eq!(availability(&r, &g, name, false).unwrap().remaining, 0.);
+        assert!(availability(&r, &g, "NVIDIA_L4_GPUS", false).is_err());
+        assert!(availability(&r, &json!({}), name, false).is_err());
+        // Spot has its own quota only after Google granted one.
+        r["quotas"][1]["usage"] = json!(4);
+        g["quotas"][0]["usage"] = json!(0);
+        let spot = availability(&r, &g, name, true).unwrap();
+        assert!(spot.spot && spot.remaining == 2.);
+        r["quotas"][0]["limit"] = json!(0);
+        let spot = availability(&r, &g, name, true).unwrap();
+        assert!(!spot.spot && spot.remaining == 0.);
         r["quotaStatusWarning"] = json!({"code":"NO_RESULTS_ON_PAGE"});
-        assert!(availability(&r, &g, name).is_err());
+        assert!(availability(&r, &g, name, false).is_err());
         r["quotaStatusWarning"] = Value::Null;
         r["quotas"][1]["usage"] = Value::Null;
-        assert!(availability(&r, &g, name).is_err());
+        assert!(availability(&r, &g, name, false).is_err());
     }
 }

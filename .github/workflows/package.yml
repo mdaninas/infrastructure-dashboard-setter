@@ -36,6 +36,13 @@ jobs:
           python3 tests/api_smoke.py
           python3 tests/hub_smoke.py -v
 
+      - name: Test the interface in Chrome
+        env:
+          BROWSER_TOOLS: ${{ runner.temp }}/browser
+        run: |
+          npm install --no-audit --no-fund --prefix "$BROWSER_TOOLS" playwright-core@1.66.1 axe-core@4.14.1
+          node tests/browser_smoke.mjs
+
   publish:
     needs: test
     if: github.ref == 'refs/heads/main'

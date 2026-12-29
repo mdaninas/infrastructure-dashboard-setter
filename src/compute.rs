@@ -22,7 +22,7 @@ pub mod monitoring;
 pub mod native;
 
 const BASE: &str = "https://compute.googleapis.com/compute/v1/projects";
-const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,max_run,started,context,idle,
+const PUBLIC: &str = "SELECT id,project,name,zone,machine,disk,model,task,image,status,message,created_at,monitoring,max_run,started,context,idle,spot,
     uid!='' AS provisioned, status='failed' AND action='watch' AND misses>0 AS retrying, CASE WHEN status='ready' AND task NOT IN ('speech','native') THEN 'gcp-vm-'||id END AS provider_id FROM vm_models";
 use crate::vm_plan::{self, CPUS, PRESETS as MODELS, REGIONS};
 type Reply = ApiResult<Json<Value>>;
@@ -119,6 +119,8 @@ fn schema(db: &db::Db) -> rusqlite::Result<()> {
         ("context", "INTEGER NOT NULL DEFAULT 0"),
         // Seconds without requests before the VM powers off. Null when it cannot.
         ("idle", "INTEGER"),
+        // Cheaper capacity that Google can take back at any time.
+        ("spot", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if db
             .query_one(
@@ -222,6 +224,8 @@ pub struct Create {
     context: u32,
     #[serde(default)]
     idle: u32,
+    #[serde(default)]
+    spot: bool,
     confirm: bool,
 }
 /// Google accepts limits from 30 seconds to 120 days.
@@ -312,8 +316,8 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
     check_idle(input.idle)?;
     let id = db::new_id();
     let count = db.exec(
-        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring,max_run,context,idle)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
+        "INSERT INTO vm_models(id,project,account,name,zone,machine,disk,model,secret,created_at,revision,gated,task,projector,monitoring,max_run,context,idle,spot)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,zone,name) DO NOTHING",
         params![
             id,
             input.project,
@@ -324,7 +328,7 @@ fn enqueue(db: &db::Db, input: &Create, account: &str, plan: &vm_plan::Plan) -> 
             input.disk,
             plan.model,
             hex::encode(rand::random::<[u8; 32]>()),
-            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring, input.max_run, plan.context, input.idle
+            db::now(), plan.revision, plan.access.is_some(), plan.task, plan.projector, input.monitoring, input.max_run, plan.context, input.idle, input.spot
         ],
     )?;
     if count == 0 {
@@ -343,7 +347,7 @@ pub async fn create(State(st): State<Shared>, Json(input): Json<Create>) -> Repl
     }
     let plan = vm_plan::resolve(&st, &input.model, input.context).await?;
     let machine = validate(&input, &plan)?;
-    crate::vm_check::require_gpu(&st, &project, &input.zone, &machine).await?;
+    crate::vm_check::require_gpu(&st, &project, &input.zone, &machine, input.spot).await?;
     enqueue(&st.db, &input, &account, &plan).map(Json)
 }
 
@@ -451,7 +455,8 @@ fn queue_action(db: &db::Db, row: &Value, action: &str, input: Confirm) -> ApiRe
         "retry" if status == "failed" => ("watch", "checking"),
         _ => return Err(bad("Aksi tidak tersedia untuk status ini.")),
     };
-    let limit = input.max_run.filter(|_| action == "start");
+    // Changing the schedule of a Spot VM can turn it into a standard one, so its limit is fixed.
+    let limit = input.max_run.filter(|_| action == "start" && !is_spot(row));
     check_limit(limit.unwrap_or(0))?;
     // VMs from before this option have no script that could power them off.
     let idle = input
@@ -516,6 +521,7 @@ pub async fn api_key(
 /// Google has no free machine of this type in the zone. More quota would not help.
 const NO_STOCK: &str = "Google sedang kehabisan mesin ini di zona yang dipilih. Ini bukan masalah kuota. Coba zona lain, atau coba lagi nanti.";
 const NO_STOCK_START: &str = "VM belum menyala karena Google sedang kehabisan mesin ini di zonanya. Coba nyalakan lagi nanti. Disk tetap tersimpan dan ditagih.";
+const PREEMPTED: &str = "Google mengambil kembali kapasitas VM Spot ini. Nyalakan lagi untuk melanjutkan. Disk tetap tersimpan dan ditagih.";
 const DISK_BILLED: &str = "Disk tetap tersimpan dan ditagih.";
 
 fn out_of_stock(stderr: &str) -> bool {
@@ -586,6 +592,60 @@ async fn read(st: &Shared, url: String) -> ApiResult<Option<Value>> {
         Err(e) => Err(e),
     }
 }
+/// Whether Google stopped this VM to use its capacity since the last start.
+async fn preempted(st: &Shared, row: &Value, vm: &Value) -> bool {
+    let url = format!(
+        "{BASE}/{}/zones/{}/operations?filter={}&fields=items(targetId,insertTime)",
+        s(row, "project"),
+        s(row, "zone"),
+        "operationType%3D%22compute.instances.preempted%22"
+    );
+    // Only the message depends on it.
+    let found = read(st, url).await.ok().flatten().unwrap_or_default();
+    was_preempted(&found, vm)
+}
+fn was_preempted(operations: &Value, vm: &Value) -> bool {
+    // Google writes both times in the same zone and format.
+    operations["items"].as_array().is_some_and(|all| {
+        all.iter().any(|op| {
+            op["targetId"] == vm["id"] && s(op, "insertTime") > s(vm, "lastStartTimestamp")
+        })
+    })
+}
+
+/// The last part of the serial console, where the startup script writes.
+pub async fn log(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
+    let row = lookup(&st.db, &id)?;
+    authorize(&st, &row).await?;
+    let missing = || not_found("VM ini belum dibuat atau sudah dihapus di Google Cloud.");
+    let url = compute_url(&row);
+    let vm = read(&st, format!("{url}?fields=id,labels")).await?.ok_or_else(missing)?;
+    if !owned(&row, &vm) {
+        return Err(missing());
+    }
+    let output = read(&st, format!("{url}/serialPort?port=1&start=-{LOG_BYTES}"))
+        .await?
+        .ok_or_else(missing)?;
+    Ok(Json(json!({"lines": log_lines(s(&output, "contents"), s(&row, "secret"))})))
+}
+const LOG_BYTES: u32 = 250_000;
+
+/// Readable lines without terminal codes, the VM key, or signed download links.
+fn log_lines(raw: &str, secret: &str) -> Vec<String> {
+    let codes = regex::Regex::new(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[()][A-Z0-9]|\x1b.").unwrap();
+    let signed = regex::Regex::new(r#"(https?://[^\s?"']+)\?[^\s"']+"#).unwrap();
+    let mut text = codes.replace_all(raw, "").into_owned();
+    if !secret.is_empty() {
+        text = text.replace(secret, "[redacted]");
+    }
+    let text = signed.replace_all(&text, "$1?[redacted]");
+    text.lines()
+        // A progress bar rewrites its line. Only the last state matters.
+        .map(|line| line.trim_end().rsplit('\r').next().unwrap_or_default())
+        .map(|line| line.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>())
+        .filter(|line| !line.trim().is_empty())
+        .collect()
+}
 fn owned(row: &Value, vm: &Value) -> bool {
     vm["labels"]["llmd-vm"] == row["id"]
         && !s(vm, "id").is_empty()
@@ -636,6 +696,9 @@ async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
 /// A plain VM has no inference server or chat provider.
 fn is_native(row: &Value) -> bool {
     row["task"] == "native"
+}
+fn is_spot(row: &Value) -> bool {
+    row["spot"] == 1
 }
 fn gpu(row: &Value) -> bool {
     !s(row, "machine").starts_with("e2-")
@@ -722,8 +785,15 @@ fn instance_args(row: &Value, startup: Option<&std::path::Path>) -> ApiResult<Ve
             file.display()
         ));
     }
-    if let Some(limit) = row["max_run"].as_u64().filter(|n| *n > 0) {
+    let limit = row["max_run"].as_u64().filter(|n| *n > 0);
+    if let Some(limit) = limit {
         args.push(format!("--max-run-duration={limit}s"));
+    }
+    if is_spot(row) {
+        args.push("--provisioning-model=SPOT".into());
+    }
+    if limit.is_some() || is_spot(row) {
+        // Keeps the disk, so the VM can start again.
         args.push("--instance-termination-action=STOP".into());
     }
     let (project, family) = if is_native(row) {
@@ -755,7 +825,7 @@ pub(crate) fn run_limit(vm: &Value) -> u64 {
 /// Scheduling changes to make before a start. Google accepts them only on a stopped VM.
 fn limit_args(row: &Value, vm: &Value) -> Option<Vec<String>> {
     let wanted = row["max_run"].as_u64().unwrap_or(0);
-    if wanted == run_limit(vm) {
+    if wanted == run_limit(vm) || is_spot(row) {
         return None;
     }
     let mut args = if wanted > 0 {
@@ -999,7 +1069,7 @@ fn answering(st: &Shared, id: &str) -> bool {
 }
 
 async fn check_deployment_quota(st: &Shared, row: &Value) -> ApiResult<()> {
-    crate::vm_check::require_gpu(st, s(row, "project"), s(row, "zone"), s(row, "machine")).await
+    crate::vm_check::require_gpu(st, s(row, "project"), s(row, "zone"), s(row, "machine"), is_spot(row)).await
 }
 
 async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
@@ -1232,10 +1302,10 @@ async fn step(st: &Shared, row: &Value) -> ApiResult<()> {
         return match state {
             "TERMINATED" => {
                 // Keep telling why the last start failed.
-                let message = if row["status"] == "stopped" && row["message"] == NO_STOCK_START {
-                    NO_STOCK_START
-                } else {
-                    DISK_BILLED
+                let message = match s(row, "message") {
+                    message @ (NO_STOCK_START | PREEMPTED) if row["status"] == "stopped" => message,
+                    _ if is_spot(row) && row["status"] != "stopped" && preempted(st, row, &vm).await => PREEMPTED,
+                    _ => DISK_BILLED,
                 };
                 progress(db, row, "watch", "stopped", message, 60.0)
             }
@@ -1473,6 +1543,7 @@ mod tests {
             max_run: 0,
             context: 0,
             idle: 0,
+            spot: false,
             confirm: true,
         }
     }
@@ -1538,6 +1609,39 @@ mod tests {
             // Below the IAP rule and above default-allow-ssh (65534).
             assert_eq!(closed, ["--action=DENY", "--rules=tcp:22", "--priority=65000"]);
         }
+    }
+    #[test]
+    fn spot_vms_keep_their_disk_and_schedule() {
+        let (db, _) = fixture();
+        let plan = vm_plan::preset(MODELS[0].0).unwrap();
+        let request = Create { name: "spot".into(), spot: true, ..input() };
+        let public = enqueue(&db, &request, "dev@example.com", &plan).unwrap();
+        assert_eq!(public["spot"], 1);
+        let mut row = lookup(&db, s(&public, "id")).unwrap();
+        for limit in [0, 3600] {
+            row["max_run"] = json!(limit);
+            let args = instance_args(&row, None).unwrap();
+            assert!(args.contains(&"--provisioning-model=SPOT".into()));
+            assert_eq!(args.iter().filter(|a| *a == "--instance-termination-action=STOP").count(), 1);
+            assert_eq!(args.contains(&"--max-run-duration=3600s".into()), limit > 0);
+            assert!(limit_args(&row, &json!({})).is_none());
+        }
+        let vm = json!({"id":"7","lastStartTimestamp":"2026-12-29T01:00:00.000-08:00"});
+        let at = |id: &str, time: &str| json!({"items":[{"targetId":id,"insertTime":time}]});
+        assert!(was_preempted(&at("7", "2026-12-29T02:00:00.000-08:00"), &vm));
+        assert!(!was_preempted(&at("7", "2026-12-28T02:00:00.000-08:00"), &vm));
+        assert!(!was_preempted(&at("8", "2026-12-29T02:00:00.000-08:00"), &vm));
+        assert!(!was_preempted(&Value::Null, &vm));
+    }
+    #[test]
+    fn the_startup_log_hides_keys_and_signed_links() {
+        let raw = "\x1b[0;32m  OK  \x1b[0m Started nginx.\r\n\r\nstartup-script: Bearer abc123\n\
+            10%\r50%\r100% done\ncurl https://cdn.hf.co/file?X-Amz-Signature=zzz&Expires=9 failed\n";
+        assert_eq!(log_lines(raw, "abc123"), [
+            "  OK   Started nginx.", "startup-script: Bearer [redacted]", "100% done",
+            "curl https://cdn.hf.co/file?[redacted] failed",
+        ]);
+        assert_eq!(log_lines("a\n", ""), ["a"]);
     }
     #[test]
     fn validate_before_provisioning() {

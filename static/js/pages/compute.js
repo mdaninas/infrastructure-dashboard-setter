@@ -1,4 +1,5 @@
-import { api, el, icon, num, group, button, field, opt, dialog, idPath, notify, httpLink, chips, copyText, guarded, statusPill } from '../ui.js';
+import { api, el, icon, num, group, button, field, opt, dialog, idPath, notify, httpLink, chips, copyText, guarded, pause, statusPill } from '../ui.js';
+import { alertsOffer } from '../alerts.js';
 import { clearCatalog } from '../models.js';
 import { gpuQuotaDialog, quotaWarning } from './gpu-quota.js';
 
@@ -205,6 +206,60 @@ export const agentOption = (input, note = '') => el('label', { class: 'check clo
       'Dashboard membuat service account llmd-monitoring yang hanya bisa mengirim metrik, dan mengaktifkan API IAM, ' +
       'Resource Manager, dan Monitoring. ' + note)));
 
+export const spotOption = input => el('label', { class: 'check cloud-consent' }, input,
+  el('span', {}, 'Pakai Spot VM supaya lebih murah',
+    el('small', { class: 'option-note' }, 'Diskon hingga 91%, tetapi Google bisa mematikan VM kapan saja dan stoknya bisa habis. ' +
+      'Disk tetap ada dan VM bisa dinyalakan lagi saat stok tersedia. Batas waktu menyala tidak bisa diubah setelah VM dibuat.')));
+
+export const spotCost = 'Harga di atas adalah harga normal, jadi batas atasnya. Harga Spot lebih rendah dan berubah-ubah.';
+
+// Lines of the startup script without the prefix that Google adds. All lines when there are none.
+export function scriptLines(lines) {
+  const own = lines.map(line => /startup-script(?:-url)?: ?(.*)$/.exec(line)?.[1]).filter(line => line != null);
+  return own.length ? own : lines;
+}
+
+// What the VM wrote while it started. Follows along until the setup ends or the dialog closes.
+export function logDialog(row, signal) {
+  const all = el('input', { type: 'checkbox', onchange: () => draw(true) });
+  const text = el('pre', { class: 'vm-ssh vm-log', tabindex: '0', role: 'region', 'aria-label': 'Log startup' });
+  const status = el('p', { class: 'muted', role: 'status' }, 'Memuat log…');
+  let lines = [];
+  function draw(end) {
+    const atEnd = end || text.scrollHeight - text.scrollTop - text.clientHeight < 40;
+    text.textContent = (all.checked ? lines : scriptLines(lines)).join('\n');
+    text.hidden = !lines.length;
+    if (atEnd) text.scrollTop = text.scrollHeight;
+  }
+  async function load(end = false) {
+    try {
+      ({ lines } = await api(route + '/' + idPath(row.id) + '/log', { signal }));
+      status.textContent = lines.length ? 'Diperbarui ' + new Date().toLocaleTimeString('id-ID') + '. Bagian terbaru ada di bawah.'
+        : 'VM belum menulis log. Tunggu sebentar, lalu segarkan.';
+      status.className = 'muted';
+    } catch (err) {
+      if (signal.aborted) return;
+      status.textContent = err.message;
+      status.className = 'inline-error';
+    }
+    draw(end);
+  }
+  const modal = dialog('Log startup · ' + row.name, el('div', { class: 'stack' }, status, text,
+    el('label', { class: 'check' }, all, 'Tampilkan semua baris, termasuk dari sistem operasi'),
+    group(button('Segarkan', 'refresh', () => load(), 'small'),
+      button('Salin log', 'copy', () => guarded(() => copyText(text.textContent, 'Log disalin.')), 'small'))));
+  modal.classList.add('vm-dialog');
+  signal.addEventListener('abort', () => modal.close(), { once: true });
+  (async () => {
+    await load(true);
+    while (modal.open && !['ready', 'failed', 'stopped'].includes(row.status)) {
+      await pause(5000, signal);
+      if (modal.open && !signal.aborted && !document.hidden) await load();
+      if (signal.aborted) return;
+    }
+  })();
+}
+
 export function readyToDeploy(machine, check, access, format) {
   return (!access || access.allowed === true) && !!vmPricing(machine, check, format)
     && (!machine.gpu || (!check.quota_error && check.quota?.remaining >= 1));
@@ -224,7 +279,7 @@ export function powerDialog(row, action, { signal, done }) {
   const moving = action === 'move';
   const zone = moving ? zoneSelect(row) : null;
   const input = el('input', { required: true, autocomplete: 'off' });
-  const limit = action === 'start' ? limitSelect(row.max_run) : null;
+  const limit = action === 'start' && !row.spot ? limitSelect(row.max_run) : null;
   // Null for plain VMs and for models deployed before this option.
   const idle = action === 'start' && row.idle != null ? idleSelect(row.idle) : null;
   const go = el('button', { type: 'submit', class: 'btn ' + (deleting ? 'danger' : 'primary'), disabled: deleting }, labels[action]);
@@ -265,10 +320,10 @@ export function costDetails(cost, label, strong = false) {
   ];
 }
 
-export function quotaDetails(gpu, region, { regional, global, remaining }) {
+export function quotaDetails(gpu, region, { regional, global, remaining, spot }) {
   const line = q => q.remaining + ' tersisa dari ' + q.limit + ' · ' + q.usage + ' terpakai';
   return el('div', { class: 'vm-quota' },
-    el('strong', {}, 'Kuota ' + gpu + ' · ' + remaining + ' tersedia'),
+    el('strong', {}, 'Kuota ' + gpu + (spot ? ' Spot' : '') + ' · ' + remaining + ' tersedia'),
     el('small', {}, region + ' · ' + line(regional)),
     el('small', {}, 'Semua region · ' + line(global)));
 }
@@ -327,6 +382,8 @@ export function computeModels(ctx) {
       if (row.status === 'failed') actions.append(control('retry'));
       if (row.status === 'stopped') actions.append(control('start'));
       else if (row.provisioned && row.status !== 'stopping') actions.append(control('stop'));
+      if (row.provisioned && row.status !== 'stopped') actions.append(button('Lihat log', 'text', () => logDialog(row, signal), 'small'));
+      if (isBusy(row)) actions.append(alertsOffer() ?? '');
       actions.append(button(labels.delete, 'trash',
         () => powerDialog(row, 'delete', { signal, done: refresh }), 'small icon-only quiet danger'));
     }
@@ -335,7 +392,7 @@ export function computeModels(ctx) {
       el('div', { class: 'section-head' }, el('h3', {}, row.name),
         statusPill(row.status, stages[row.status])),
       el('p', { class: 'cloud-model' }, row.model),
-      chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB',
+      chips(row.project !== catalog.project && row.project, row.zone, row.machine, row.disk + ' GB', !!row.spot && 'Spot',
         row.task === 'vision' && 'Teks dan gambar', contextOf(row) && num(contextOf(row)) + ' token', row.monitoring && 'Ops Agent',
         row.idle > 0 && 'Mati jika ' + idleText(row.idle) + ' tidak dipakai',
         row.status !== 'stopped' && stopLabel(row.started, row.max_run)),
@@ -346,7 +403,7 @@ export function computeModels(ctx) {
       row.message ? el('p', { class: row.status === 'failed' ? 'inline-error' : 'muted' }, row.message) : null,
       row.status === 'failed' && row.provisioned ? el('p', { class: 'muted' }, row.retrying
         ? 'Dashboard terus mencoba menyambung dan membuka chat lagi begitu berhasil. VM mungkin masih dikenai biaya.'
-        : 'VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,
+        : 'Lihat log untuk mengetahui penyebabnya. VM mungkin masih dikenai biaya. Matikan lalu nyalakan kembali untuk mengulang instalasi, atau hapus jika selesai.') : null,
       actions);
   }
   function open() {
@@ -370,6 +427,7 @@ export function computeModels(ctx) {
     const contextField = field('Panjang percakapan', context,
       'Batas gabungan pesan dan jawaban yang diingat model. 1.000 token kira-kira 1,5 halaman. Makin panjang, makin besar memori yang dibutuhkan.');
     const monitoring = el('input', { type: 'checkbox' });
+    const spot = el('input', { type: 'checkbox', onchange: () => checkCloud() });
     const consent = el('input', { type: 'checkbox', required: true });
     const submit = el('button', { class: 'btn primary', type: 'submit', disabled: true }, 'Buat VM dan deploy');
     const advanced = el('details', { class: 'vm-advanced' }, el('summary', {}, 'Sesuaikan mesin, zona, dan disk'),
@@ -380,7 +438,7 @@ export function computeModels(ctx) {
       hub,
       el('div', { class: 'form-grid' }, field('Pilihan cepat', preset), field('Akselerasi', mode)),
       el('div', { class: 'form-grid' }, field('Nama VM', name), field('Region', region)),
-      contextField, plan, alternative, idleField(idle), limitField(limit), advanced, agentOption(monitoring),
+      contextField, plan, alternative, idleField(idle), limitField(limit), advanced, spotOption(spot), agentOption(monitoring),
       project ? el('label', { class: 'check cloud-consent' }, consent,
         el('span', {}, 'Saya menyetujui biaya VM dan disk, aktivasi Compute Engine dan IAP serta firewall khusus IAP di jaringan default. Menutup dashboard tidak mematikan VM.')) : null,
       project ? group(submit) : null);
@@ -537,7 +595,7 @@ export function computeModels(ctx) {
       if (!project || !current) return;
       const controller = checking = new AbortController();
       const options = { method: 'POST', signal: controller.signal };
-      const body = { project, machine: current.machine, zone: zone.value };
+      const body = { project, machine: current.machine, zone: zone.value, spot: spot.checked };
       try {
         if (enable) {
           plan.querySelector('.vm-check').textContent = 'Mengaktifkan API lalu memeriksa ulang…';
@@ -562,7 +620,8 @@ export function computeModels(ctx) {
         const label = pricing === 'local' ? 'Estimasi lokal · Harga GCP belum tersedia' :
           project ? 'Harga publik Google Cloud · ' + new Date(check.checked_at * 1000).toLocaleTimeString('id-ID') :
           'Simulasi tarif lokal · Harga GCP dan kuota tersedia di Cloud Shell';
-        result.append(...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value)) ?? '');
+        result.append(...costDetails(cost, label, pricing === 'local'), limitCost(cost, Number(limit.value)) ?? '',
+          spot.checked ? el('small', {}, spotCost) : '');
       }
       if (!project) return result;
       const error = message => result.append(el('p', { class: 'inline-error' }, message));
@@ -729,7 +788,7 @@ export function computeModels(ctx) {
       const body = { project, name: name.value, model: source, revision: data.revision, task: data.task, zone: zone.value,
         cpu: current.cpu, machine: current.machine, disk: disk.valueAsNumber,
         monitoring: monitoring.checked, max_run: Number(limit.value), context: data.context,
-        idle: Number(idle.value), confirm: consent.checked };
+        idle: Number(idle.value), spot: spot.checked, confirm: consent.checked };
       saving = true;
       const controls = [...form.elements].filter(c => !c.disabled);
       controls.forEach(c => { c.disabled = true; });

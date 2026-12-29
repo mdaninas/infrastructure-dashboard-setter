@@ -12,13 +12,14 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import subprocess
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 
@@ -76,6 +77,7 @@ def launch(stack, folder, binary, bind_var, readiness, **settings):
     proc = subprocess.Popen([str(binary)], cwd=folder, env=env, stdout=log, stderr=subprocess.STDOUT)
     stack.callback(stop, proc)
     client = Client("http://" + bind)
+    client.process = proc
     deadline = time.monotonic() + 15
     while proc.poll() is None and time.monotonic() < deadline:
         try:
@@ -164,6 +166,25 @@ def check_backup(api, other, folder, conv_path, provider_path, login):
         vm = db.execute("SELECT name,action,status,secret FROM vm_models").fetchall()
     db.close()
     assert vm == [("saved-vm", "watch", "checking", "private-vm-key")], vm
+
+
+def check_shutdown(start, mock, signals):
+    """The part of an answer written so far survives when the dashboard is told to stop."""
+    for sent in signals:
+        folder = f"stopping-{int(sent)}"
+        api = start(folder)
+        api.request("/api/providers", "POST", {"id": "mock", "name": "Mock", "base_url": mock.root + "/v1", "models": ["mock-chat"]})
+        chat_id = api.request("/api/conversations", "POST", {"title": "Stop", "messages": []})["id"]
+        body = {"provider_id": "mock", "model": "mock-chat", "ref_id": chat_id, "params": {},
+                "turn": {"keep": 0, "add": [{"role": "user", "content": "test " * 400}]}}
+        request = Request(api.root + "/api/chat/stream", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with api.http.open(request, timeout=5) as response:
+            while b'"delta"' not in response.readline():
+                pass
+            api.process.send_signal(sent)
+            assert api.process.wait(timeout=9) == 0, sent
+        saved = start(folder).request("/api/conversations/" + chat_id)["messages"]
+        assert len(saved) == 2 and saved[1]["error"], (sent, saved)
 
 
 def check_api(api, mock, legacy, other, folder, password):
@@ -335,6 +356,20 @@ def check_api(api, mock, legacy, other, folder, password):
     renamed = call(conv_path, "PUT", {"title": "private-chat-title"})
     assert "messages" not in renamed and call(conv_path)["messages"] == messages
 
+    # Search covers titles and message text.
+    def search(text):
+        return call("/api/conversations?q=" + quote(text))
+    asked = messages[0]["content"]
+    asked = asked if isinstance(asked, str) else next(p["text"] for p in asked if p["type"] == "text")
+    assert [c["id"] for c in search(asked.split()[0].upper())] == [cid] and not search("tidak-ada-kata-ini")
+    assert search("private-chat")[0]["excerpt"] is None
+    # A tab that is behind cannot replace newer messages.
+    stale = {"count": len(messages) - 1, "last": "old"}
+    call(conv_path, "PUT", {"messages": messages[:1], "seen": stale}, status=409)
+    call("/api/chat/stream", "POST", {"provider_id": pid, "model": "mock-reasoner", "ref_id": cid, "params": {},
+         "turn": {"keep": 0, "seen": stale, "add": [{"role": "user", "content": "x"}]}}, status=409)
+    assert call(conv_path)["messages"] == messages
+
     # The browser sends only the new question. The server adds the stored messages.
     turn = {"provider_id": pid, "model": "mock-reasoner", "ref_id": cid, "params": chat["params"],
             "turn": {"keep": 2, "add": [{"role": "user", "content": "Tom hewan?"}]}}
@@ -472,6 +507,10 @@ def main():
         other = launch(stack, folder, args.dashboard.resolve(), "BIND", "/api/health", APP_PASSWORD="",
                        DATA_DIR=str(folder / "other"), SECRET_KEY=secrets.token_hex(32), **shared)
         check_api(api, mock, legacy, other, folder, password)
+        if os.name != "nt":
+            check_shutdown(lambda name: launch(stack, folder, args.dashboard.resolve(), "BIND", "/api/health", APP_PASSWORD="",
+                                          DATA_DIR=str(folder / name), SECRET_KEY="5" * 64, **shared),
+                           mock, (signal.SIGTERM, signal.SIGHUP))
         check_storage(folder / "db", ["test-private-key", "test-private-header", "hf_smoke_test", "private-system-prompt",
                                       "private-chat-title"])
         check_storage(folder / "other", ["test-private-key", "test-private-header"])

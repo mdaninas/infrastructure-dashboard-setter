@@ -189,11 +189,21 @@ main {
   text-decoration: none;
 }
 
-.history-link svg {
-  display: none;
+.history-pin {
+  flex: none;
+  display: grid;
 }
 
-.history-link span {
+.history-name small {
+  display: block;
+  overflow: hidden;
+  color: var(--subtle);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.history-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

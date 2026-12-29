@@ -1,14 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertSpeech, wav } from '../static/js/speech.js';
-import { allowsChatImages, chatContent, chatLock, nearlyFull } from '../static/js/pages/chat.js';
+import { allowsChatImages, chatContent, chatLock, nearlyFull, seenOf } from '../static/js/pages/chat.js';
 import { apiExamples, contextOf, idleText, limitText, recommend, runningCost, stopTime, vmCost, vmPricing, readyToDeploy, needsCpuAlternative, modelRuntime, memoryFit, gpuFits } from '../static/js/pages/compute.js';
 import { sshCommand } from '../static/js/pages/native.js';
 import { restoreBody, restoreSummary } from '../static/js/pages/backup.js';
 import { fitMessages, fitSize } from '../static/js/images.js';
 import { settledLength } from '../static/js/models.js';
 import { releaseText } from '../static/js/pages/release.js';
-import { zoneChoices } from '../static/js/pages/compute.js';
+import { finished } from '../static/js/alerts.js';
+import { scriptLines, zoneChoices } from '../static/js/pages/compute.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
 import { ceiling, newest, rate, segments } from '../static/js/chart.js';
 import { example, estimate, loadModel, modelId, profileFromHub } from '../static/js/infra.js';
@@ -372,4 +373,21 @@ test('a growing answer is cut only where the earlier text can no longer change',
   for (const next of ['2. dua', '- dua', '* dua', '> dua', '   isi']) assert.equal(cut('1. satu\n\n' + next + '\n'), '');
   const text = 'A\n\nB\n\nC\n';
   assert.equal(settledLength(text, settledLength('A\n\nB\n')), 6);
+});
+test('a tab describes the messages it last read', () => {
+  assert.deepEqual(seenOf([]), { count: 0, last: '' });
+  const content = [{ type: 'text', text: 'a' }, { type: 'image_url', image_url: { url: 'data:' } }, { type: 'text', text: 'b' }];
+  assert.deepEqual(seenOf([{ role: 'user', content: 'x' }, { role: 'user', content }]), { count: 2, last: 'a\nb' });
+});
+test('the startup log shows the script, or everything before the script runs', () => {
+  assert.deepEqual(scriptLines(['kernel: x', 'google_metadata_script_runner[1]: startup-script: apt', 'a startup-script:  b']), ['apt', ' b']);
+  assert.deepEqual(scriptLines(['kernel: x']), ['kernel: x']);
+});
+test('a VM is announced once, and only after its setup was seen', () => {
+  const waiting = new Set();
+  const see = (...states) => finished(waiting, states.map((status, id) => ({ id, status }))).map(r => r.status);
+  assert.deepEqual(see('ready', 'creating', 'downloading', 'creating'), []);
+  assert.deepEqual(see('ready', 'starting', 'checking', 'stopping'), []);
+  assert.deepEqual(see('failed', 'ready', 'failed', 'ready'), ['ready', 'failed']);
+  assert.deepEqual(see('ready', 'ready', 'ready'), []);
 });

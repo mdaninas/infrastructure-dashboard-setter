@@ -65,6 +65,12 @@ export function nearlyFull(messages, context) {
   return used >= context * 0.8 ? used : null;
 }
 
+// What this page last read from the server, so a page that is behind cannot replace newer messages.
+export function seenOf(messages) {
+  const last = messages.at(-1);
+  return { count: messages.length, last: last ? textContent(last.content) : '' };
+}
+
 export function chatContent(text, attachments) {
   if (!attachments.length) return text;
   return [
@@ -90,8 +96,8 @@ export function clearChatDrafts() {
 }
 
 // Send only the fields that changed. Messages can hold many photos.
-function save(p, scope, keys) {
-  const payload = JSON.parse(JSON.stringify(Object.fromEntries(keys.map((key) => [key, p[key]]))));
+function save(p, scope, keys, extra = {}) {
+  const payload = JSON.parse(JSON.stringify({ ...Object.fromEntries(keys.map((key) => [key, p[key]])), ...extra }));
   const task = (pendingSaves.get(p.id) || Promise.resolve())
     .catch(() => {})
     .then(() => api('/conversations/' + idPath(p.id) + scope, { method: 'PUT', body: payload }));
@@ -210,6 +216,7 @@ export async function chatPage(view, ctx) {
   const ownPath = (rest = '') => '/conversations/' + idPath(doc.id) + rest + scope;
   // How many messages at the start of the chat the server has in the same form.
   let stored = doc.messages.length;
+  let seen = seenOf(doc.messages);
   let controller,
     answering = false, // The server has started an answer and finishes it without this page.
     stopping = false,
@@ -516,10 +523,15 @@ export async function chatPage(view, ctx) {
       });
     };
   }
+  // The server now has the same messages as this page.
+  function synced() {
+    stored = doc.messages.length;
+    seen = seenOf(doc.messages);
+  }
   async function create() {
     const created = await api('/conversations' + scope, { method: 'POST', body: doc });
     doc.id = created.id;
-    stored = doc.messages.length;
+    synced();
     if (!ctx.signal.aborted) {
       discardChatDraft(ctx.draftPrefix);
       rememberDraft();
@@ -547,7 +559,7 @@ export async function chatPage(view, ctx) {
       else await pendingSaves.get(doc.id)?.catch(() => {});
       if (local.signal.aborted) return;
       stored = Math.min(stored, doc.messages.length);
-      const turn = { keep: stored, add: doc.messages.slice(stored), last_only: singleInput };
+      const turn = { keep: stored, add: doc.messages.slice(stored), last_only: singleInput, seen };
       const update = showAnswer(message);
       await stream(
         { ...target, turn, params: doc.params, ref_id: doc.id },
@@ -562,17 +574,22 @@ export async function chatPage(view, ctx) {
           update();
         }, scope, (sent) => hold(doc.id, sent.catch(() => {}))
       );
-      stored = doc.messages.length;
+      synced();
     } catch (err) {
       if (ctx.signal.aborted) return;
+      if (doc.id && err.status === 409 && (await catchUp(message))) return;
       // The connection can drop while the server still has the answer.
-      if (answering && !finished && (await rejoin())) return;
+      if (doc.id && !finished && !err.status && err.name !== 'AbortError' && (await rejoin(message))) return;
       if (!doc.messages.includes(message)) doc.messages.push(message);
       message.error = err.name === 'AbortError' ? 'Respons dihentikan.' : err.message;
       // After a conflict another tab has the newer messages, so do not replace them.
       if (doc.id && err.status !== 409) {
-        await save(doc, scope, ['provider_id', 'model', 'params', 'messages'])
-          .then(() => { stored = doc.messages.length; }, (e) => notify(e.message, true));
+        try {
+          await save(doc, scope, ['provider_id', 'model', 'params', 'messages'], { seen });
+          synced();
+        } catch (e) {
+          if (e.status !== 409 || !(await catchUp(message))) notify(e.message, true);
+        }
       }
     } finally {
       ctx.signal.removeEventListener('abort', leave);
@@ -651,7 +668,7 @@ export async function chatPage(view, ctx) {
         if (!state.answering) {
           const { messages } = await api(ownPath(), { signal });
           doc.messages = messages;
-          stored = messages.length;
+          synced();
           return;
         }
         failures = 0;
@@ -666,13 +683,20 @@ export async function chatPage(view, ctx) {
     }
   }
   // True when the server has the answer or is still writing it.
-  async function rejoin() {
+  async function rejoin(message) {
+    const asked = doc.messages.filter((m) => m !== message);
     for (let i = 0; i < 5 && !ctx.signal.aborted; i++) {
       try {
         const latest = await api(ownPath(), { signal });
-        if (!latest.answering && latest.messages.at(-1)?.role !== 'assistant') return false;
+        const same = (count) =>
+          JSON.stringify(seenOf(latest.messages.slice(0, count))) === JSON.stringify(seenOf(asked.slice(0, count)));
+        const taken = latest.messages.length >= asked.length && same(asked.length);
+        if (!latest.answering && (!taken || latest.messages.at(-1)?.role !== 'assistant')) {
+          if (taken && latest.messages.length === asked.length) seen = seenOf(latest.messages);
+          return false;
+        }
         doc.messages = latest.messages;
-        stored = latest.messages.length;
+        synced();
         if (latest.answering) await follow(latest.answering);
         return true;
       } catch {
@@ -680,6 +704,36 @@ export async function chatPage(view, ctx) {
       }
     }
     return false;
+  }
+  // Another tab changed this chat. Shows its version and puts the unsent message back in the
+  // composer. False when the latest version cannot be read.
+  async function catchUp(message) {
+    const asked = doc.messages.filter((m) => m !== message);
+    const unsent = asked.length > stored ? asked.at(-1).content : null;
+    let latest;
+    try {
+      latest = await api(ownPath(), { signal });
+    } catch {
+      return false;
+    }
+    doc.messages = latest.messages;
+    synced();
+    if (unsent && !input.value.trim() && !attachments.length) {
+      input.value = textContent(unsent);
+      attachments = (Array.isArray(unsent) ? unsent : [])
+        .filter((part) => part.type === 'image_url')
+        .map((part, i) => ({ name: 'Gambar ' + (i + 1), data: part.image_url.url }));
+      rememberDraft();
+      resizeInput();
+      drawAttachments();
+    }
+    notify(
+      'Percakapan ini berubah di tab lain. Versi terbaru sudah dimuat.' +
+        (unsent ? ' Pesan Anda belum terkirim dan masih ada di kolom tulis.' : ''),
+      true
+    );
+    if (latest.answering) await follow(latest.answering);
+    return true;
   }
   async function submit() {
     if (busy) return;
@@ -745,11 +799,25 @@ export async function chatPage(view, ctx) {
       field('Judul percakapan', title),
       el('button', { type: 'submit', class: 'btn' }, 'Simpan judul')
     );
+    const pin = button(
+      doc.pinned ? 'Lepas sematan' : 'Sematkan di atas',
+      'pin',
+      () =>
+        guarded(async () => {
+          const pinned = !doc.pinned;
+          await save({ id: doc.id, pinned }, scope, ['pinned']);
+          doc.pinned = pinned;
+          modal.close();
+          await ctx.refreshHistory();
+          notify(pinned ? 'Percakapan disematkan.' : 'Sematan dilepas.');
+        })
+    );
     const modal = dialog(
       'Kelola percakapan',
       form,
       el('hr'),
       group(
+        doc.id ? pin : null,
         button('Ekspor JSON', 'export', () => exportChat(true)),
         button('Ekspor Markdown', 'export', () => exportChat(false))
       ),

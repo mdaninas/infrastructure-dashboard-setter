@@ -113,11 +113,7 @@ impl Db {
 
     /// Jalankan SELECT, hasil berupa array objek JSON.
     pub fn query<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<Vec<Value>> {
-        let conn = self.0.lock().unwrap();
-        let mut stmt = conn.prepare_cached(sql)?;
-        let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
-        let rows = stmt.query_map(params, |r| row_to_json(r, &names))?;
-        rows.collect()
+        rows(&self.0.lock().unwrap(), sql, params)
     }
 
     pub fn query_one<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<Option<Value>> {
@@ -190,6 +186,13 @@ pub enum Outcome {
 
 /// Adds a row unless one with the same identity exists. Columns that this release does not
 /// know are ignored, and missing ones get their default.
+pub fn rows<P: Params>(conn: &Connection, sql: &str, params: P) -> rusqlite::Result<Vec<Value>> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+    let rows = stmt.query_map(params, |r| row_to_json(r, &names))?;
+    rows.collect()
+}
+
 pub fn insert_missing(conn: &Connection, table: &str, row: &Value) -> rusqlite::Result<Outcome> {
     let mut stmt = conn.prepare_cached("SELECT name FROM pragma_table_info(?1)")?;
     let names: Vec<String> = stmt.query_map([table], |r| r.get(0))?.collect::<Result<_, _>>()?;

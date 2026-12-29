@@ -98,8 +98,9 @@ export function instancesPage(view, ctx) {
         tabs.querySelector('[aria-pressed="true"]').focus();
       });
       const total = key ? list.filter(vm => kind(vm) === key).length : list.length;
-      tab.append(el('small', {}, String(total)));
-      tab.setAttribute('aria-label', label + ', ' + total + ' VM');
+      // The label and the count together are the name.
+      tab.removeAttribute('aria-label');
+      tab.append(' ', el('small', {}, String(total)));
       tab.setAttribute('aria-pressed', String(filter === key));
       return tab;
     }));
