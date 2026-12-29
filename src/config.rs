@@ -1,11 +1,13 @@
 //! Konfigurasi dari environment variable (file .env dibaca otomatis bila ada).
 
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, net::{IpAddr, SocketAddr}, path::PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct Config {
     pub app_name: String,
     pub bind: String,
+    /// The address where Docker publishes the proxy. Inside a container `bind` cannot tell.
+    pub published_on: String,
     pub data_dir: PathBuf,
     pub app_password: String,
     pub secret_key: String,
@@ -58,7 +60,12 @@ impl Config {
     pub fn from_env() -> Self {
         let _ = dotenvy::dotenv();
         let data_dir = PathBuf::from(s("DATA_DIR", "./data"));
-        fs::create_dir_all(&data_dir).expect("tidak bisa membuat DATA_DIR");
+        // A new folder is private. An existing one can be shared, so it keeps its mode.
+        let mut folder = fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(&data_dir).expect("tidak bisa membuat DATA_DIR");
 
         // Secret untuk tanda tangan cookie: dari env, atau dibuat sekali lalu disimpan.
         let mut secret_key = s("SECRET_KEY", "");
@@ -82,6 +89,7 @@ impl Config {
         Config {
             app_name: s("APP_NAME", "LMV"),
             bind: s("BIND", "127.0.0.1:8080"),
+            published_on: s("PUBLISHED_ON", ""),
             data_dir,
             app_password: s("APP_PASSWORD", ""),
             secret_key,
@@ -105,6 +113,15 @@ impl Config {
             gcp_fake: b("GCP_FAKE", false),
             starter_url: s("STARTER_URL", ""),
             auto_stop_default_min: n("AUTO_STOP_DEFAULT_MIN", 60),
+        }
+    }
+
+    /// True when only this machine can reach the dashboard.
+    pub fn private(&self) -> bool {
+        let local = |ip: IpAddr| ip.is_loopback();
+        match self.published_on.parse::<IpAddr>() {
+            Ok(ip) => local(ip),
+            Err(_) => self.bind.parse::<SocketAddr>().is_ok_and(|a| local(a.ip())),
         }
     }
 

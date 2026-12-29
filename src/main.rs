@@ -32,10 +32,9 @@ use rust_embed::RustEmbed;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, VecDeque},
     net::SocketAddr,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub struct AppState {
@@ -48,7 +47,7 @@ pub struct AppState {
     pub cloud_auth: cloud_auth::Credentials,
     pub tunnels: compute::Tunnels,
     pub oauth: cloud_oauth::OAuthState,
-    pub login_fails: Mutex<HashMap<String, VecDeque<Instant>>>,
+    pub logins: Mutex<auth::LoginGuard>,
     pub sys: Mutex<sysinfo::System>,
     pub answers: Arc<answers::Answers>,
     pub latest: release::Latest,
@@ -137,8 +136,17 @@ fn content_policy() -> HeaderValue {
     .expect("content security policy")
 }
 
-async fn security_headers(State(policy): State<HeaderValue>, mut response: Response) -> Response {
+async fn security_headers(
+    State((policy, https)): State<(HeaderValue, bool)>,
+    mut response: Response,
+) -> Response {
     let headers = response.headers_mut();
+    if https {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
+        );
+    }
     headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
@@ -161,6 +169,10 @@ async fn main() {
     let addr: SocketAddr = cfg.bind.parse().expect("BIND tidak valid");
     if !cfg.auth_enabled() && !addr.ip().is_loopback() {
         eprintln!("Isi APP_PASSWORD sebelum membuka dashboard ke jaringan ({addr}). Tanpa kata sandi, gunakan BIND=127.0.0.1:8080.");
+        std::process::exit(1);
+    }
+    if cfg.auth_enabled() && !cfg.private() && cfg.app_password.trim().chars().count() < auth::MIN_PASSWORD {
+        eprintln!("APP_PASSWORD minimal {} karakter untuk dashboard yang dibuka ke jaringan. Ganti di .env, lalu jalankan ulang.", auth::MIN_PASSWORD);
         std::process::exit(1);
     }
     let db = db::Db::open(&cfg.data_dir.join("dashboard.db")).expect("gagal membuka database");
@@ -192,7 +204,7 @@ async fn main() {
         db,
         http,
         model_http,
-        login_fails: Mutex::new(HashMap::new()),
+        logins: Default::default(),
         sys: Mutex::new(sys),
         answers: Default::default(),
         latest: Default::default(),
@@ -209,13 +221,15 @@ async fn main() {
 
     tokio::spawn(gcp::autostop_loop(state.clone()));
 
+    // Our own proxy with a secure cookie means a public HTTPS domain.
+    let https = state.cfg.cookie_secure && state.cfg.trust_proxy;
     let app = api::router()
         .fallback(static_handler)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,
         ))
-        .layer(middleware::map_response_with_state(content_policy(), security_headers))
+        .layer(middleware::map_response_with_state((content_policy(), https), security_headers))
         .with_state(state.clone());
 
     tracing::info!("{} berjalan di http://{addr}", state.cfg.app_name);

@@ -75,6 +75,24 @@ fn row_to_json(row: &rusqlite::Row, names: &[String]) -> rusqlite::Result<Value>
     Ok(Value::Object(m))
 }
 
+/// Chats are stored as plain text, so only the owner of the process may read the files.
+/// SQLite gives its log files the mode of the main file.
+#[cfg(unix)]
+fn keep_private(path: &Path) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let _ = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!("Izin file database tidak bisa diubah: {e}");
+            }
+            _ => {}
+        }
+    }
+}
+
 fn truncate_wal(conn: &Connection) {
     if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
         tracing::warn!("Gagal membersihkan log database: {e}");
@@ -83,6 +101,10 @@ fn truncate_wal(conn: &Connection) {
 
 impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        #[cfg(unix)]
+        if path != Path::new(":memory:") {
+            keep_private(path);
+        }
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
@@ -233,6 +255,27 @@ mod tests {
         assert!(on_disk(&folder, "fresh-private"));
         db.exec("DELETE FROM conversations WHERE id='new'", []).unwrap();
         assert!(!on_disk(&folder, "fresh-private"));
+        drop(db);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_files_are_private_also_after_an_update() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("llm-db-{}", new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("dashboard.db");
+        // An older release left the file readable for everyone.
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let db = Db::open(&path).unwrap();
+        db.set_setting("a", &Value::Null).unwrap();
+        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap()).collect();
+        assert!(files.len() > 1);
+        for file in files {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
         drop(db);
         std::fs::remove_dir_all(folder).unwrap();
     }

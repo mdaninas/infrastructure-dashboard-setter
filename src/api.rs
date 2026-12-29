@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     convert::Infallible,
-    net::{IpAddr, SocketAddr},
+    net::SocketAddr,
 };
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -137,16 +137,7 @@ async fn login(
     if !st.cfg.auth_enabled() {
         return Ok(Json(json!({"ok":true})).into_response());
     }
-    let proxy_ip = if st.cfg.trust_proxy {
-        headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.rsplit(',').next())
-            .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    } else {
-        None
-    };
-    auth::check_login(&st, proxy_ip.unwrap_or(addr.ip()), &body.password)?;
+    auth::check_login(&st, auth::client_ip(&st, addr, &headers), &body.password)?;
     Ok(session_response(
         &st,
         &auth::start_session(&st)?,

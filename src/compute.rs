@@ -1,17 +1,17 @@
 //! Cloud Shell managed Compute Engine hosts. Only the dashboard worker changes resources.
 use crate::{
-    ApiResult, AppError, Shared, bad, cloud_auth::HostIdentity, cloud_projects, db, instances,
+    ApiResult, AppError, Shared, auth, bad, cloud_auth::HostIdentity, cloud_projects, db, instances,
     not_found,
 };
 use axum::{
     Json,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{ConnectInfo, Path, State},
+    http::{HeaderMap, StatusCode},
 };
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashMap, process::Stdio, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, process::Stdio, time::Duration};
 use tokio::{
     process::{Child, Command},
     sync::Mutex,
@@ -489,11 +489,24 @@ pub async fn action(
     Ok(Json(json!({"queued":true})))
 }
 
-/// The VM key, sent only on request. It works only through an IAP tunnel, which Google opens
+#[derive(Deserialize)]
+pub struct KeyRequest {
+    login_password: Option<String>,
+}
+
+/// The VM key, sent only on request and after the dashboard password. It works only through an IAP tunnel, which Google opens
 /// for accounts with access to this VM.
-pub async fn api_key(State(st): State<Shared>, Path(id): Path<String>) -> Reply {
+pub async fn api_key(
+    State(st): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<KeyRequest>,
+) -> Reply {
     let row = lookup(&st.db, &id)?;
     authorize(&st, &row).await?;
+    let ip = auth::client_ip(&st, addr, &headers);
+    auth::confirm_password(&st, ip, input.login_password.as_deref())?;
     if is_native(&row) {
         return Err(bad("VM ini tidak menjalankan model."));
     }
@@ -578,41 +591,44 @@ fn owned(row: &Value, vm: &Value) -> bool {
         && !s(vm, "id").is_empty()
         && (s(row, "uid").is_empty() || vm["id"] == row["uid"])
 }
+/// The firewall rules of one VM: its name suffix and gcloud arguments. The default network
+/// of Google opens SSH to the internet at priority 65534. The second rule closes it for this
+/// VM, and rules that the user adds at the usual priority still win.
+fn firewall_rules(row: &Value) -> [(&'static str, [&'static str; 3]); 2] {
+    let allow = if is_native(row) { "--allow=tcp:22" } else { "--allow=tcp:11435" };
+    [
+        ("", [allow, "--source-ranges=35.235.240.0/20", "--priority=1000"]),
+        ("-ssh", ["--action=DENY", "--rules=tcp:22", "--priority=65000"]),
+    ]
+}
 async fn firewall(st: &Shared, row: &Value, remove: bool) -> ApiResult<()> {
     let tag = format!("llmd-{}", s(row, "id"));
-    let rule = read(
-        st,
-        format!("{BASE}/{}/global/firewalls/{tag}", s(row, "project")),
-    )
-    .await?;
-    if let Some(rule) = rule {
-        if rule["targetTags"] != json!([tag]) || rule["description"] != tag {
-            return Err(bad("Aturan firewall ini bukan milik deployment."));
-        }
-        if remove {
-            run(row, &["compute", "firewall-rules", "delete", &tag]).await?;
-        }
-    } else if !remove {
-        run(
-            row,
-            &[
+    for (suffix, args) in firewall_rules(row) {
+        let name = format!("{tag}{suffix}");
+        let url = format!("{BASE}/{}/global/firewalls/{name}", s(row, "project"));
+        if let Some(rule) = read(st, url).await? {
+            if rule["targetTags"] != json!([tag]) || rule["description"] != tag {
+                return Err(bad("Aturan firewall ini bukan milik deployment."));
+            }
+            if remove {
+                run(row, &["compute", "firewall-rules", "delete", &name]).await?;
+            }
+        } else if !remove {
+            let target = format!("--target-tags={tag}");
+            let description = format!("--description={tag}");
+            let mut command = vec![
                 "compute",
                 "firewall-rules",
                 "create",
-                &tag,
+                &name,
                 "--network=default",
                 "--direction=INGRESS",
-                if is_native(row) {
-                    "--allow=tcp:22"
-                } else {
-                    "--allow=tcp:11435"
-                },
-                "--source-ranges=35.235.240.0/20",
-                &format!("--target-tags={tag}"),
-                &format!("--description={tag}"),
-            ],
-        )
-        .await?;
+                &target,
+                &description,
+            ];
+            command.extend(args);
+            run(row, &command).await?;
+        }
     }
     Ok(())
 }
@@ -1511,6 +1527,17 @@ mod tests {
         let script = startup(&row);
         assert!(script.contains("class Receive") && script.contains("gated='yes'"));
         assert!(!script.contains("HF_TOKEN") && !script.contains("@RECEIVER@"));
+    }
+    #[test]
+    fn ssh_from_the_internet_is_closed_on_every_vm() {
+        let (_, mut row) = fixture();
+        for (task, port) in [("chat", "--allow=tcp:11435"), ("native", "--allow=tcp:22")] {
+            row["task"] = json!(task);
+            let [(_, open), (_, closed)] = firewall_rules(&row);
+            assert_eq!(open, [port, "--source-ranges=35.235.240.0/20", "--priority=1000"]);
+            // Below the IAP rule and above default-allow-ssh (65534).
+            assert_eq!(closed, ["--action=DENY", "--rules=tcp:22", "--priority=65000"]);
+        }
     }
     #[test]
     fn validate_before_provisioning() {

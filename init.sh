@@ -88,6 +88,8 @@ else
     valid_domain "$configured" || fail "Periksa CADDY_SITE di .env. Gunakan nama domain tanpa protokol atau http://localhost."
     [[ $bind == 0.0.0.0 && ${secure:-true} == true ]] ||
         fail "Untuk HTTPS publik, atur CADDY_BIND=0.0.0.0 dan COOKIE_SECURE=true di .env."
+    password=$(setting APP_PASSWORD)
+    (( ${#password} >= 12 )) || fail "APP_PASSWORD di .env minimal 12 karakter untuk dashboard publik. Ganti, lalu jalankan ulang."
     url="https://$configured"
     endpoint="$configured:443"
 fi

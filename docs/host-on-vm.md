@@ -151,7 +151,7 @@ These steps apply to the VM package. For a dashboard running directly in Cloud S
 
 **Install a newer release.** Back up your data, then rerun the [one-line command](#1-download-and-install) as the same SSH user. It reuses your existing `.env`, access settings, password, and Docker volumes. The installer stops if `~/llm-dashboard` contains a source checkout.
 
-**Apply configuration changes.** After editing `~/llm-dashboard/.env`, run `bash ~/llm-dashboard/init.sh`. This reuses the package already on the VM. To switch from SSH to HTTPS, set the following values with your own domain. Update the OAuth redirect URI in Google and the dashboard if you use OAuth.
+**Apply configuration changes.** After editing `~/llm-dashboard/.env`, run `bash ~/llm-dashboard/init.sh`. This reuses the package already on the VM. To switch from SSH to HTTPS, set the following values with your own domain. A public domain needs an `APP_PASSWORD` of at least 12 characters. Update the OAuth redirect URI in Google and the dashboard if you use OAuth.
 
 ```dotenv
 CADDY_SITE=llm.example.org

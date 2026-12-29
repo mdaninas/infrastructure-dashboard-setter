@@ -61,7 +61,7 @@ The dashboard reads the [Cloud Monitoring API](https://docs.cloud.google.com/mon
 
 ## Back up and restore data
 
-Open **Pengaturan → Cadangan data**. **Cadangkan data** downloads one `.lmv` file, encrypted with a password of at least 12 characters that you choose. Without that password, nobody can open the file, including you. **Pulihkan dari file** loads it into the same dashboard or a new one, for example to move from Cloud Shell to a VM.
+Open **Pengaturan → Cadangan data**. **Cadangkan data** asks for your dashboard password, because the file contains every API key, and downloads one `.lmv` file, encrypted with a password of at least 12 characters that you choose. Without that password, nobody can open the file, including you. **Pulihkan dari file** loads it into the same dashboard or a new one, for example to move from Cloud Shell to a VM.
 
 | In the file | Not in the file |
 | --- | --- |
@@ -107,6 +107,6 @@ Open **Native VM** to launch an empty Compute Engine VM and install your own sof
 3. Review the hourly and monthly estimate. CPU machines fall back to local rates if live pricing is unavailable. GPU machines need live prices and one available GPU in the regional and global quota.
 4. Confirm the cost and click **Buat VM**. The dashboard enables the Compute Engine and IAP APIs, adds a firewall rule for SSH from IAP (`35.235.240.0/20`, port 22) for this VM, and creates it.
 5. When the card shows **Aktif**, use **Salin perintah SSH** and run the command in Cloud Shell. Your account needs permission to [connect through IAP](https://docs.cloud.google.com/compute/docs/connect/ssh-using-iap) and manage the VM's SSH keys.
-6. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rule.
+6. **Matikan**, **Nyalakan** and **Hapus VM** work as they do for model VMs. Deleting a VM permanently removes its boot disk and firewall rules.
 
-The dashboard installs nothing on these VMs, including NVIDIA drivers, unless you select the [Ops Agent](#install-the-ops-agent), and does not list them as chat models. They have an ephemeral external IP, no attached service account without that option, and block project-wide SSH keys. Rules already in your default network, such as `default-allow-ssh`, also apply. To serve web traffic, add your own firewall rule.
+The dashboard installs nothing on these VMs, including NVIDIA drivers, unless you select the [Ops Agent](#install-the-ops-agent), and does not list them as chat models. They have an ephemeral external IP, no attached service account without that option, and block project-wide SSH keys. A second rule blocks SSH from the internet for this VM, so `default-allow-ssh` in your default network does not open it. VMs created before this release keep their old rules. To allow SSH from your own address, add an allow rule for the VM's `llmd-` tag with a priority number below 65000. Other rules in your default network still apply. To serve web traffic, add your own firewall rule.

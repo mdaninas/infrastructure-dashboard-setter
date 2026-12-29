@@ -9,11 +9,19 @@ use axum::{
 };
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
-use std::{net::{IpAddr, SocketAddr}, time::{Duration, Instant}};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    net::{IpAddr, SocketAddr},
+    time::{Duration, Instant},
+};
 
 pub const COOKIE_NAME: &str = "llmdash_session";
 const FAIL_WINDOW: Duration = Duration::from_secs(600);
 const MAX_FAILS: usize = 10;
+/// Failures of all addresses together. Reaching it blocks addresses that never signed in.
+const MAX_FAILS_TOTAL: usize = 100;
+/// Shortest password for a dashboard that other machines can reach.
+pub const MIN_PASSWORD: usize = 12;
 
 /// Only a keyed hash of the token is stored. The password is part of the hash,
 /// so changing it ends every session.
@@ -146,10 +154,14 @@ pub async fn require_auth(State(st): State<Shared>, req: Request, next: Next) ->
         }
     }
     let private = sensitive || path == "/oauth/google/callback";
+    // Answers can hold chats and keys, so the browser must not keep a copy.
+    let store = !private && !path.starts_with("/api/");
     let mut response = next.run(req).await;
+    if !store {
+        response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    }
     if private {
         let headers = response.headers_mut();
-        headers.insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
         headers.insert("referrer-policy", axum::http::HeaderValue::from_static("no-referrer"));
     }
     response
@@ -166,33 +178,90 @@ fn client_key(ip: IpAddr) -> String {
     }
 }
 
-pub fn check_login(st: &Shared, ip: IpAddr, password: &str) -> Result<(), AppError> {
-    let ip = client_key(ip);
-    let valid = ct_eq(password.as_bytes(), st.cfg.app_password.as_bytes());
-    let mut map = st.login_fails.lock().unwrap();
-    // Drop inactive IPs as well as expired attempts on the current IP.
-    map.retain(|_, q| q.back().is_some_and(|last| last.elapsed() < FAIL_WINDOW));
-    let q = map.entry(ip.clone()).or_default();
-    while q.front().is_some_and(|t| t.elapsed() >= FAIL_WINDOW) {
-        q.pop_front();
+/// Recent failures per address, and the addresses that signed in since the start.
+#[derive(Default)]
+pub struct LoginGuard {
+    fails: HashMap<String, VecDeque<Instant>>,
+    known: HashSet<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Attempt {
+    Accepted,
+    Wrong,
+    Blocked,
+}
+
+impl LoginGuard {
+    fn attempt(&mut self, client: &str, valid: bool, now: Instant) -> Attempt {
+        self.fails.retain(|_, q| {
+            while q.front().is_some_and(|t| now.duration_since(*t) >= FAIL_WINDOW) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        let own = self.fails.get(client).map_or(0, VecDeque::len);
+        let total: usize = self.fails.values().map(VecDeque::len).sum();
+        // The owner's address stays usable while others are guessing.
+        if own >= MAX_FAILS || (total >= MAX_FAILS_TOTAL && !self.known.contains(client)) {
+            return Attempt::Blocked;
+        }
+        if !valid {
+            self.fails.entry(client.into()).or_default().push_back(now);
+            return Attempt::Wrong;
+        }
+        self.fails.remove(client);
+        if self.known.len() < 1000 {
+            self.known.insert(client.into());
+        }
+        Attempt::Accepted
     }
-    if q.len() >= MAX_FAILS {
-        return Err(AppError(
+}
+
+/// The address of the browser. Behind our proxy it is the last forwarded entry.
+pub fn client_ip(st: &Shared, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    let forwarded = || {
+        let list = headers.get("x-forwarded-for")?.to_str().ok()?;
+        list.rsplit(',').next()?.trim().parse().ok()
+    };
+    st.cfg.trust_proxy.then(forwarded).flatten().unwrap_or(addr.ip())
+}
+
+pub fn check_login(st: &Shared, ip: IpAddr, password: &str) -> Result<(), AppError> {
+    let client = client_key(ip);
+    let valid = ct_eq(password.as_bytes(), st.cfg.app_password.as_bytes());
+    let attempt = st.logins.lock().unwrap().attempt(&client, valid, Instant::now());
+    match attempt {
+        Attempt::Accepted => Ok(()),
+        Attempt::Wrong => {
+            tracing::warn!("Password dashboard salah dari {client}");
+            Err(AppError(StatusCode::UNAUTHORIZED, "Password salah".into()))
+        }
+        Attempt::Blocked => Err(AppError(
             StatusCode::TOO_MANY_REQUESTS,
             "Terlalu banyak percobaan. Coba lagi dalam 10 menit.".into(),
-        ));
+        )),
     }
-    if valid {
-        map.remove(&ip);
+}
+
+/// Asks for the password again before keys leave the server, so an open session is not enough.
+pub fn confirm_password(st: &Shared, ip: IpAddr, password: Option<&str>) -> Result<(), AppError> {
+    if !st.cfg.auth_enabled() {
         return Ok(());
     }
-    q.push_back(Instant::now());
-    Err(AppError(StatusCode::UNAUTHORIZED, "Password salah".into()))
+    let Some(password) = password.filter(|p| !p.is_empty()) else {
+        return Err(AppError(StatusCode::FORBIDDEN, "Masukkan password dashboard.".into()));
+    };
+    check_login(st, ip, password).map_err(|e| match e.0 {
+        // The session is still valid, so this must not look like an expired one.
+        StatusCode::UNAUTHORIZED => AppError(StatusCode::FORBIDDEN, "Password dashboard salah.".into()),
+        _ => e,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::client_key;
+    use super::*;
 
     #[test]
     fn login_limits_group_an_ipv6_network() {
@@ -201,5 +270,23 @@ mod tests {
         assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
         assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
         assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+    }
+
+    #[test]
+    fn guesses_from_many_addresses_are_limited_together() {
+        let now = Instant::now();
+        let mut guard = LoginGuard::default();
+        assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
+        for i in 0..MAX_FAILS_TOTAL {
+            assert_eq!(guard.attempt(&format!("bot-{i}"), false, now), Attempt::Wrong);
+        }
+        assert_eq!(guard.attempt("new", true, now), Attempt::Blocked);
+        assert_eq!(guard.attempt("owner", true, now), Attempt::Accepted);
+        assert_eq!(guard.attempt("new", true, now + FAIL_WINDOW), Attempt::Accepted);
+        // One address still has its own, lower limit, also when it is known.
+        for _ in 0..MAX_FAILS {
+            assert_eq!(guard.attempt("owner", false, now + FAIL_WINDOW), Attempt::Wrong);
+        }
+        assert_eq!(guard.attempt("owner", true, now + FAIL_WINDOW), Attempt::Blocked);
     }
 }

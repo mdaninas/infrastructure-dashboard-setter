@@ -126,7 +126,7 @@ def check_oauth(api):
     api.request("/api/cloud/projects/smoke-test/enable", "POST", {"confirm": False}, status=400)
 
 
-def check_backup(api, other, folder, conv_path, provider_path):
+def check_backup(api, other, folder, conv_path, provider_path, login):
     """Move a workspace to a dashboard with another secret key."""
     # A VM that was being deleted. The deletion must not be repeated from the backup.
     with sqlite3.connect(folder / "db" / "dashboard.db") as db:
@@ -138,7 +138,11 @@ def check_backup(api, other, folder, conv_path, provider_path):
     call = api.request
     call("/api/backup", "POST", {"password": "too short"}, status=400)
     call("/api/backup", "POST", {"password": password}, status=403, headers={"Origin": "https://other.example"})
-    backup = call("/api/backup", "POST", {"password": password})
+    # An open session is not enough to take the keys out.
+    for wrong in ({}, {"login_password": ""}, {"login_password": "wrong"}):
+        assert "error" in call("/api/backup", "POST", {"password": password, **wrong}, status=403)
+    call("/api/providers")
+    backup = call("/api/backup", "POST", {"password": password, "login_password": login})
     for private in (b"private-chat-title", b"test-private-key", b"private-vm-key"):
         assert private not in backup
 
@@ -182,6 +186,9 @@ def check_api(api, mock, legacy, other, folder, password):
         policy = response.headers["Content-Security-Policy"]
         assert "frame-ancestors 'none'" in policy and "'sha256-" in policy
         assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert "Strict-Transport-Security" not in response.headers
+    with api.http.open(api.root + "/api/conversations", timeout=5) as response:
+        assert response.headers["Cache-Control"] == "no-store"
 
     cloud = call("/api/cloud/models")
     call("/api/cloud/instances?project=1234", status=400)
@@ -387,7 +394,7 @@ def check_api(api, mock, legacy, other, folder, password):
     assert call("/api/vm/stop", "POST", {"confirm": "STOP"})["fake"]
     assert call("/api/vm")["status"] == "STOPPING"
 
-    check_backup(api, other, folder, conv_path, path)
+    check_backup(api, other, folder, conv_path, path, password)
     call(conv_path, "DELETE")
     call(conv_path, status=404)
     moved = call(path, "PUT", {"base_url": legacy.root + "/v1"})
@@ -448,10 +455,11 @@ def main():
         check_storage(folder / "db", ["test-private-key", "test-private-header", "hf_smoke_test", "private-system-prompt",
                                       "private-chat-title"])
         check_storage(folder / "other", ["test-private-key", "test-private-header"])
-        exposed = subprocess.run([str(args.dashboard.resolve())], cwd=folder, capture_output=True, timeout=15,
-                                 env={**os.environ, "BIND": f"0.0.0.0:{free_port()}", "APP_PASSWORD": "",
-                                      "DATA_DIR": str(folder / "exposed")})
-        assert exposed.returncode == 1 and b"APP_PASSWORD" in exposed.stderr
+        for weak in ("", "elevenchars"):
+            exposed = subprocess.run([str(args.dashboard.resolve())], cwd=folder, capture_output=True, timeout=15,
+                                     env={**os.environ, "BIND": f"0.0.0.0:{free_port()}", "APP_PASSWORD": weak,
+                                          "PUBLISHED_ON": "", "DATA_DIR": str(folder / "exposed")})
+            assert exposed.returncode == 1 and b"APP_PASSWORD" in exposed.stderr, exposed.stderr
     print("Passed API integration smoke test")
 
 

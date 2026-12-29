@@ -116,7 +116,12 @@ echo '{"ok":true,"status":"ok"}'
         self.run_init(success=False)
         self.env.write_text("APP_PASSWORD=fake\nCOOKIE_SECURE=false\nCADDY_BIND=0.0.0.0\n")
         self.run_init(success=False)
+        public = "CADDY_SITE=llm.example.org\nCOOKIE_SECURE=true\nCADDY_BIND=0.0.0.0\n"
+        self.env.write_text("APP_PASSWORD=elevenchars\n" + public)
+        self.assertIn("minimal 12 karakter", self.run_init(success=False))
         self.assertFalse((self.vm / "docker.log").exists())
+        self.env.write_text("APP_PASSWORD=twelve-chars\n" + public)
+        self.run_init()
 
     def test_unhealthy_proxy(self):
         self.stub("curl", """echo '{"ok":false}'""")
@@ -187,6 +192,7 @@ esac
         self.assertEqual(config["name"], "llm-dashboard")
         app = config["services"]["app"]
         self.assertEqual(app["environment"]["COOKIE_SECURE"], "true")
+        self.assertEqual(app["environment"]["PUBLISHED_ON"], "0.0.0.0")
         self.assertEqual(app["volumes"][0]["target"], "/data")
         self.assertNotIn("ports", app)
         proxy = config["services"]["caddy"]

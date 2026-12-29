@@ -1,4 +1,4 @@
-import { request, el, button, field, group, dialog, download, guarded, notify, num } from '../ui.js';
+import { api, request, el, button, field, group, dialog, download, guarded, notify, num } from '../ui.js';
 
 const MIN = 12;
 // The server refuses larger uploads and never creates a larger backup.
@@ -41,20 +41,23 @@ function form(submit, action, ...fields) {
         }
       });
     }
-  }, ...fields, submit);
+  }, ...fields.filter(Boolean), submit);
 }
 
-function save() {
+async function save() {
+  const { enabled } = await api('/auth/status');
+  const login = enabled ? el('input', { type: 'password', autocomplete: 'current-password', required: true }) : null;
   const password = secret('new-password');
   const repeat = secret('new-password');
   const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Unduh cadangan');
   const modal = dialog('Cadangkan data', form(submit, async () => {
     if (password.value !== repeat.value) throw new Error('Kedua password belum sama.');
-    const file = await (await request('/backup', { method: 'POST', body: { password: password.value } })).blob();
+    const file = await (await request('/backup', { method: 'POST', body: { password: password.value, login_password: login?.value } })).blob();
     download('lmv-cadangan-' + today() + '.lmv', file, 'application/octet-stream');
     modal.close();
     notify('Cadangan diunduh. Simpan password-nya di tempat terpisah.');
   },
+  login && field('Password dashboard', login, 'Cadangan berisi semua API key, jadi password login diminta lagi.'),
   field('Password cadangan', password, 'Minimal ' + MIN + ' karakter, boleh berbeda dari password dashboard. Tanpa password ini, cadangan tidak bisa dibuka lagi.'),
   field('Ulangi password', repeat)));
 }
@@ -81,7 +84,7 @@ export function backupPanel() {
       el('h2', {}, 'Cadangan data'),
       el('p', { class: 'muted' }, 'Simpan riwayat chat, provider beserta API key, dan catatan VM ke satu file terenkripsi. Isi disk VM dan login Google tidak ikut.')),
     group(
-      button('Cadangkan data', 'export', save),
+      button('Cadangkan data', 'export', () => guarded(save)),
       button('Pulihkan dari file', 'folder', () => restore((summary) => {
         outcome.textContent = summary;
         outcome.hidden = false;

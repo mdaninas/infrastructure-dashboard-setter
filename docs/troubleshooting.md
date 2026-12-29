@@ -19,7 +19,7 @@
 | A VM card says that Google has run out of the machine | This is a shortage in that zone, not a quota problem. Select **Coba zona lain**, or retry later. See [No stock in a zone](compute-engine-models.md#request-gpu-quota). |
 | Chat says that the conversation is too large | Its photos exceed about 30 MB in total. Start a new chat. |
 | A backup does not open | The password is wrong or the file was cut off during download. There is no way to reset a backup password. |
-| The dashboard exits and asks for `APP_PASSWORD` | It listens on a network address without a password. Set `APP_PASSWORD`, or use `BIND=127.0.0.1:8080` for local use. |
+| The dashboard exits and asks for `APP_PASSWORD` | It listens on a network address without a password, or with one shorter than 12 characters. Set a longer `APP_PASSWORD`, or use `BIND=127.0.0.1:8080` for local use. |
 | A provider lost its API key after a restore | Provider credentials are encrypted with the dashboard's secret key. Restore the matching `.secret_key` file or `SECRET_KEY` value, restore a [backup file](dashboard.md#back-up-and-restore-data), or enter the API key again. |
 | The model is ready but Chat returns a permission error | Check the calling service account's Cloud Run Invoker role and, for OAuth, the user's token creation role. |
 

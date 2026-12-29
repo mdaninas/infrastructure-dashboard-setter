@@ -188,6 +188,11 @@ class CloudShellTest(unittest.TestCase):
                 created = client.request("/api/cloud/vms", "POST", {**vm, "confirm": True}, headers=preview)
                 self.assertEqual(created["status"], "creating")
                 self.assertNotIn("secret", created)
+                key = f"/api/cloud/vms/{created['id']}/key"
+                for body in ({}, {"login_password": "wrong"}):
+                    self.assertNotIn("key", client.request(key, "POST", body, status=403, headers=preview))
+                body = {"login_password": "test-only-password"}
+                self.assertTrue(client.request(key, "POST", body, headers=preview)["key"])
                 def wait_for_status(expected):
                     until = time.monotonic() + 15
                     while time.monotonic() < until:

@@ -152,9 +152,18 @@ function apiDialog(row, signal) {
     secret.textContent = key || '••••••••••••';
     code.textContent = apiExamples(row, key || hidden).python;
     reveal.hidden = !!key;
+    ask.hidden = !!key;
   };
+  const login = el('input', { type: 'password', autocomplete: 'current-password' });
+  const ask = field('Password dashboard', login, 'Diminta sebelum kunci ditampilkan atau disalin.');
   const load = async () => {
-    key ||= (await api(route + '/' + idPath(row.id) + '/key', { method: 'POST', body: {}, signal })).key;
+    if (!key && !login.value) {
+      login.focus();
+      throw new Error('Masukkan password dashboard dulu.');
+    }
+    key ||= (await api(route + '/' + idPath(row.id) + '/key',
+      { method: 'POST', body: { login_password: login.value }, signal })).key;
+    login.value = '';
     draw();
   };
   const reveal = button('Tampilkan kunci', null, () => guarded(load), 'small');
@@ -169,7 +178,7 @@ function apiDialog(row, signal) {
     group(copy('Salin perintah', () => tunnel, 'Perintah koneksi disalin.')),
     el('h3', {}, '2. Isi di aplikasi Anda'),
     el('dl', { class: 'facts' }, [['Base URL', url], ['Model', row.model]].flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
-    el('p', {}, 'API key'), secret,
+    el('p', {}, 'API key'), secret, ask,
     group(reveal, copy('Salin kunci', async () => { await load(); return key; }, 'API key disalin.')),
     el('small', {}, 'Kunci hanya berlaku untuk VM ini dan hanya berguna lewat koneksi di langkah 1. Jangan simpan di kode yang dibagikan.'),
     el('h3', {}, 'Contoh Python'), code,

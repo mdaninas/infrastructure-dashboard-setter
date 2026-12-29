@@ -22,6 +22,13 @@ pub(super) struct Password {
     password: String,
 }
 
+/// The backup holds every key, so a session alone cannot create one.
+#[derive(Deserialize)]
+pub(super) struct Create {
+    password: String,
+    login_password: Option<String>,
+}
+
 fn cipher(password: &str, salt: &[u8]) -> aead::LessSafeKey {
     let mut key = [0; 32];
     let algorithm = pbkdf2::PBKDF2_HMAC_SHA256;
@@ -93,11 +100,15 @@ async fn blocking<T: Send + 'static>(
 
 pub(super) async fn create(
     State(st): State<Shared>,
-    Json(body): Json<Password>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<Create>,
 ) -> ApiResult<Response> {
     if body.password.chars().count() < 12 {
         return Err(bad(SHORT));
     }
+    let ip = auth::client_ip(&st, addr, &headers);
+    auth::confirm_password(&st, ip, body.login_password.as_deref())?;
     let file = blocking(move || {
         let data = serde_json::to_vec(&collect(&st)?).map_err(|e| bad(e.to_string()))?;
         if data.len() > LIMIT - 8192 {
