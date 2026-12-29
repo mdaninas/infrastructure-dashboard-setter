@@ -154,6 +154,9 @@ case "$1 $2" in
     "image inspect") echo linux/amd64 ;;
     "image tag") : ;;
     "image save") echo fake-image > "$4" ;;
+    "create ghcr.io"*) echo container ;;
+    "cp container:/usr/local/bin/llm-dashboard") echo fake-server > "$3" ;;
+    "rm container") : ;;
     "compose "*) PATH=${PATH#*:}; exec docker "$@" ;;
     *) exit 91 ;;
 esac
@@ -177,6 +180,12 @@ esac
             compose = bundle.extractfile("llm-dashboard/docker-compose.yml").read().decode()
             self.assertIn("image: " + image, compose)
             self.assertNotIn("build:", compose)
+        archive = self.vm / "target/llm-dashboard-cloudshell-amd64.tar.gz"
+        checksum = Path(str(archive) + ".sha256").read_text()
+        self.assertEqual(checksum, f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        with tarfile.open(archive) as bundle:
+            self.assertEqual(set(bundle.getnames()), {"llm-dashboard", "revision"})
+            self.assertEqual(bundle.extractfile("revision").read().decode(), "a" * 40 + "\n")
 
     @unittest.skipUnless(shutil.which("docker"), "Docker CLI unavailable")
     def test_compose_config(self):

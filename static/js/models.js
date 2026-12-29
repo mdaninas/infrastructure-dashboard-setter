@@ -151,9 +151,15 @@ export function modelPicker(providers, selected = {}, signal, statusChanged = ()
     }
   };
 }
-export async function stream(payload, signal, receive, scope = '') {
-  const res = await request('/chat/stream' + scope, { method: 'POST', body: payload, signal });
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+// The signal only ends reading. The request itself always reaches the server, because it
+// also stores the question. `track` gets a promise for that part.
+export async function stream(payload, signal, receive, scope = '', track = () => {}) {
+  const sent = request('/chat/stream' + scope, { method: 'POST', body: payload });
+  track(sent);
+  const reader = (await sent).body.pipeThrough(new TextDecoderStream()).getReader();
+  const leave = () => { reader.cancel().catch(() => {}); };
+  if (signal.aborted) leave();
+  signal.addEventListener('abort', leave, { once: true });
   let buffer = '',
     terminal = false;
   const parse = (frame) => {
@@ -169,6 +175,7 @@ export async function stream(payload, signal, receive, scope = '') {
   try {
     while (!terminal) {
       const { value, done } = await reader.read();
+      signal.throwIfAborted();
       buffer += value || '';
       let boundary;
       while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
@@ -182,6 +189,7 @@ export async function stream(payload, signal, receive, scope = '') {
       }
     }
   } finally {
+    signal.removeEventListener('abort', leave);
     reader.releaseLock();
   }
 }
@@ -202,6 +210,64 @@ export const textContent = (content) =>
         .map((part) => part.text)
         .join('\n')
     : String(content ?? '');
+// Reasoning can come in its own field or inside the answer.
+function split(message) {
+  const notes = [message.reasoning || ''];
+  const answer = textContent(message.content)
+    .replace(/<think>([\s\S]*?)(?:<\/think>|$)/gi, (_, value) => {
+      notes.push(value);
+      return '';
+    })
+    .trim();
+  return { answer, reasoning: notes.filter(Boolean).join('\n') };
+}
+const reasoningNode = (text) => el(
+  'details',
+  { class: 'reasoning' },
+  el('summary', {}, 'Penalaran model'),
+  el('div', { class: 'plain-text' }, text)
+);
+function answerNode(answer) {
+  if (!window.marked || !window.DOMPurify) return el('div', { class: 'plain-text' }, answer);
+  const md = el('div', { class: 'markdown' });
+  md.innerHTML = window.DOMPurify.sanitize(window.marked.parse(answer), {
+    ALLOWED_TAGS: [
+      'p',
+      'br',
+      'hr',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'a',
+      'strong',
+      'em',
+      'del',
+      's',
+      'ul',
+      'ol',
+      'li',
+      'pre',
+      'code',
+      'blockquote',
+      'table',
+      'thead',
+      'tbody',
+      'tr',
+      'th',
+      'td'
+    ],
+    ALLOWED_ATTR: ['href', 'title', 'class', 'start', 'align']
+  });
+  for (const a of md.querySelectorAll('a')) {
+    a.rel = 'noopener noreferrer';
+    a.target = '_blank';
+  }
+  for (const code of md.querySelectorAll('pre code')) window.hljs?.highlightElement(code);
+  return md;
+}
 export function formatted(message) {
   const node = el('div', { class: 'response' });
   if (message.role === 'user') {
@@ -218,63 +284,66 @@ export function formatted(message) {
     }
     return node;
   }
-  const notes = [message.reasoning || ''];
-  const answer = textContent(message.content)
-    .replace(/<think>([\s\S]*?)(?:<\/think>|$)/gi, (_, value) => {
-      notes.push(value);
-      return '';
-    })
-    .trim();
-  const reasoning = notes.filter(Boolean).join('\n');
-  if (reasoning)
-    node.append(
-      el(
-        'details',
-        { class: 'reasoning' },
-        el('summary', {}, 'Penalaran model'),
-        el('div', { class: 'plain-text' }, reasoning)
-      )
-    );
-  if (answer && window.marked && window.DOMPurify) {
-    const md = el('div', { class: 'markdown' });
-    md.innerHTML = window.DOMPurify.sanitize(window.marked.parse(answer), {
-      ALLOWED_TAGS: [
-        'p',
-        'br',
-        'hr',
-        'h1',
-        'h2',
-        'h3',
-        'h4',
-        'h5',
-        'h6',
-        'a',
-        'strong',
-        'em',
-        'del',
-        's',
-        'ul',
-        'ol',
-        'li',
-        'pre',
-        'code',
-        'blockquote',
-        'table',
-        'thead',
-        'tbody',
-        'tr',
-        'th',
-        'td'
-      ],
-      ALLOWED_ATTR: ['href', 'title', 'class', 'start', 'align']
-    });
-    for (const a of md.querySelectorAll('a')) {
-      a.rel = 'noopener noreferrer';
-      a.target = '_blank';
-    }
-    for (const code of md.querySelectorAll('pre code')) window.hljs?.highlightElement(code);
-    node.append(md);
-  } else if (answer) node.append(el('div', { class: 'plain-text' }, answer));
+  const { answer, reasoning } = split(message);
+  if (reasoning) node.append(reasoningNode(reasoning));
+  if (answer) node.append(answerNode(answer));
   if (message.error) node.append(el('p', { class: 'inline-error' }, message.error));
   return node;
+}
+
+// Where the text can be cut so that what comes before no longer changes: after an empty
+// line outside a code block, unless the next line may continue a list or quote.
+export function settledLength(text, from = 0) {
+  let cut = from, at = from, fence = '', blank = false;
+  while (at < text.length) {
+    const newline = text.indexOf('\n', at);
+    const line = text.slice(at, newline < 0 ? text.length : newline);
+    // The last line can still grow into a list item, so it is not a place to cut yet.
+    if (blank && !fence && newline >= 0 && /^(?![*+-]\s|\d+[.)]\s|>)\S/.test(line)) cut = at;
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence && mark) fence = mark[1];
+    else if (fence && mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = '';
+    blank = !line.trim();
+    if (newline < 0) break;
+    at = newline + 1;
+  }
+  return cut;
+}
+
+// An answer that is still being written. Finished paragraphs stay in place and only the
+// end is drawn again. The page draws the whole answer once more when it is complete.
+export function liveAnswer(message) {
+  const node = el('div', { class: 'response' });
+  let settled = '', tail = [], notes, body;
+  function update() {
+    const { answer, reasoning } = split(message);
+    if (reasoning) {
+      if (!notes) node.prepend(notes = reasoningNode(reasoning));
+      else if (notes.lastChild.textContent !== reasoning) notes.lastChild.textContent = reasoning;
+    }
+    if (body && !answer.startsWith(settled)) {
+      body.remove();
+      body = null;
+      settled = '';
+    }
+    if (answer) {
+      if (!body) {
+        if (notes) notes.after(body = el('div', { class: 'markdown' }));
+        else node.prepend(body = el('div', { class: 'markdown' }));
+        tail = [];
+      }
+      for (const old of tail) old.remove();
+      const cut = settledLength(answer, settled.length);
+      if (cut > settled.length) {
+        body.append(...answerNode(answer.slice(settled.length, cut)).childNodes);
+        settled = answer.slice(0, cut);
+      }
+      tail = [...answerNode(answer.slice(cut)).childNodes];
+      body.append(...tail);
+    }
+    if (message.error && !node.querySelector('.inline-error'))
+      node.append(el('p', { class: 'inline-error' }, message.error));
+  }
+  update();
+  return { node, update };
 }

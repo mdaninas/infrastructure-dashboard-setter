@@ -47,6 +47,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository }}
       PACKAGE: llm-dashboard-linux-amd64.tar.gz
+      SHELL_PACKAGE: llm-dashboard-cloudshell-amd64.tar.gz
     steps:
       - uses: actions/checkout@v6
         with:
@@ -101,4 +102,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "LLM Dashboard · Linux amd64 · build $GITHUB_RUN_NUMBER" \
             --notes "Use the [Cloud Shell quickstart]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#google-cloud-quickstart) or the [VM installer]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY#install-on-a-vm). Commit $GITHUB_SHA." \
-            "$PACKAGE" "$PACKAGE.sha256" ../install.sh ../cloudshell.py
+            "$PACKAGE" "$PACKAGE.sha256" "$SHELL_PACKAGE" "$SHELL_PACKAGE.sha256" ../install.sh ../cloudshell.py

@@ -1,4 +1,4 @@
-// Photos are sent again with every message, so they are reduced before they are stored.
+// The model gets all photos again with every message, so they are reduced before they are stored.
 const SIDE = 1600;
 const KEEP = 700 * 1024;
 // Below the server limit of 32 MB, with room for the rest of the request.
@@ -46,18 +46,25 @@ export async function imageData(blob) {
   }
 }
 
-const imagesOf = (messages) =>
-  messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((part) => part.type === 'image_url');
+const imagesOf = (message) =>
+  (Array.isArray(message.content) ? message.content : []).filter((part) => part.type === 'image_url');
 
 // Chats from older releases hold photos in their original size. Reduce those too.
+// Returns how many messages at the start did not change.
 export async function fitMessages(messages, reduce = imageData) {
-  for (const { image_url: image } of imagesOf(messages)) {
-    const [, type, data] = /^data:(image\/[a-z]+);base64,(.+)$/s.exec(image.url) || [];
-    if (!data || data.length <= (KEEP * 4) / 3) continue;
-    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    // A picture that cannot be read stays as it is.
-    image.url = await reduce(new Blob([bytes], { type })).catch(() => image.url);
+  let same = messages.length;
+  for (const [i, message] of messages.entries()) {
+    for (const { image_url: image } of imagesOf(message)) {
+      const [, type, data] = /^data:(image\/[a-z]+);base64,(.+)$/s.exec(image.url) || [];
+      if (!data || data.length <= (KEEP * 4) / 3) continue;
+      const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      // A picture that cannot be read stays as it is.
+      const url = await reduce(new Blob([bytes], { type })).catch(() => image.url);
+      if (url !== image.url) same = Math.min(same, i);
+      image.url = url;
+    }
   }
   const size = messages.reduce((n, m) => n + JSON.stringify(m).length, 0);
   if (size > LIMIT) throw new Error('Percakapan ini sudah terlalu besar untuk dikirim. Mulai chat baru untuk melanjutkan.');
+  return same;
 }

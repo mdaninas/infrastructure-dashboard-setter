@@ -188,7 +188,11 @@ def check_api(api, mock, legacy, other, folder, password):
         assert response.headers["X-Content-Type-Options"] == "nosniff"
         assert "Strict-Transport-Security" not in response.headers
     with api.http.open(api.root + "/api/conversations", timeout=5) as response:
-        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["Cache-Control"] == "no-store" and "ETag" not in response.headers
+    script = Request(api.root + "/js/app.js", headers={"Accept-Encoding": "gzip"})
+    with api.http.open(script, timeout=5) as response:
+        assert response.headers["Content-Encoding"] == "gzip" and response.headers["Cache-Control"] == "no-cache"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
 
     cloud = call("/api/cloud/models")
     call("/api/cloud/instances?project=1234", status=400)
@@ -328,6 +332,22 @@ def check_api(api, mock, legacy, other, folder, password):
     saved = call(conv_path, "PUT", {"messages": messages, "pinned": True})
     assert saved["pinned"] and saved["messages"] == call(conv_path)["messages"] == messages
     assert call("/api/conversations")[0]["id"] == cid
+    renamed = call(conv_path, "PUT", {"title": "private-chat-title"})
+    assert "messages" not in renamed and call(conv_path)["messages"] == messages
+
+    # The browser sends only the new question. The server adds the stored messages.
+    turn = {"provider_id": pid, "model": "mock-reasoner", "ref_id": cid, "params": chat["params"],
+            "turn": {"keep": 2, "add": [{"role": "user", "content": "Tom hewan?"}]}}
+    call("/api/chat/stream", "POST", {**turn, "ref_id": "unknown"}, status=404)
+    call("/api/chat/stream", "POST", {**turn, "turn": {"keep": 3, "add": []}}, status=409)
+    call("/api/chat/stream", "POST", {**turn, "turn": {"keep": 2, "add": []}}, status=400)
+    call("/api/chat/stream", "POST", {**turn, "turn": {"keep": 2, "add": [{"role": "user"}]}}, status=400)
+    assert call("/api/chat/stream", "POST", turn)[-1]["content"] == "Ya"
+    grown = call(conv_path)["messages"]
+    assert grown[:2] == messages and [m["content"] for m in grown[2:]] == ["Tom hewan?", "Ya"]
+    assert call("/api/chat/stream", "POST", {**turn, "turn": {"keep": 1}})[-1]["content"] == "391"
+    assert len(call(conv_path)["messages"]) == 2
+    messages = call(conv_path)["messages"]
 
     older = call("/api/providers", "POST", {"name": "Legacy", "base_url": legacy.root + "/v1"})
     old_id = older["id"]

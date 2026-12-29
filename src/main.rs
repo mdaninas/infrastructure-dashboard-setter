@@ -3,6 +3,7 @@
 
 mod answers;
 mod api;
+mod assets;
 mod auth;
 mod cloud_auth;
 mod cloud_oauth;
@@ -23,12 +24,11 @@ mod vm_plan;
 use axum::{
     Json,
     extract::State,
-    http::{HeaderValue, StatusCode, Uri, header},
+    http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rust_embed::RustEmbed;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -85,41 +85,9 @@ pub fn not_found(msg: impl Into<String>) -> AppError {
 
 pub type ApiResult<T> = Result<T, AppError>;
 
-#[derive(RustEmbed)]
-#[folder = "static/"]
-struct Assets;
-
-async fn static_handler(uri: Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    if path.starts_with("api/") {
-        return AppError(StatusCode::NOT_FOUND, "Endpoint tidak ditemukan".into()).into_response();
-    }
-    let (file, name) = match Assets::get(path) {
-        Some(f) if !path.is_empty() => (f, path.to_string()),
-        _ => match Assets::get("index.html") {
-            Some(f) => (f, "index.html".to_string()),
-            None => return (StatusCode::NOT_FOUND, "index.html tidak ada").into_response(),
-        },
-    };
-    let mime = mime_guess::from_path(&name).first_or_octet_stream();
-    let cache = if name.starts_with("vendor/") || name.starts_with("fonts/") {
-        "public, max-age=3600"
-    } else {
-        "no-cache"
-    };
-    (
-        [
-            (header::CONTENT_TYPE, mime.as_ref().to_string()),
-            (header::CACHE_CONTROL, cache.to_string()),
-        ],
-        file.data.into_owned(),
-    )
-        .into_response()
-}
-
 /// Inline scripts stay blocked except for the import map in index.html.
 fn content_policy() -> HeaderValue {
-    let page = Assets::get("index.html").map(|f| f.data.into_owned()).unwrap_or_default();
+    let page = assets::Assets::get("index.html").map(|f| f.data.into_owned()).unwrap_or_default();
     let page = String::from_utf8_lossy(&page);
     let import_map = page
         .split_once("<script type=\"importmap\">")
@@ -224,7 +192,7 @@ async fn main() {
     // Our own proxy with a secure cookie means a public HTTPS domain.
     let https = state.cfg.cookie_secure && state.cfg.trust_proxy;
     let app = api::router()
-        .fallback(static_handler)
+        .fallback(assets::serve)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

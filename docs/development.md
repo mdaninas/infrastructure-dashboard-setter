@@ -32,11 +32,11 @@ python tests/cloudshell_smoke.py
 node --test tests/infra.test.mjs
 ```
 
-Use Python 3. The API tests start temporary dashboard and mock model processes. The installer tests use Bash and temporary directories. They also check the Compose configuration when the Docker CLI is available. On Windows, set `BASH_EXE` to the path of Git Bash. The Cloud Shell test requires a VM release archive and checksum in `target/` and runs the extracted server on Linux x86_64.
+Use Python 3. The API tests start temporary dashboard and mock model processes. The installer tests use Bash and temporary directories. They also check the Compose configuration when the Docker CLI is available. On Windows, set `BASH_EXE` to the path of Git Bash. The Cloud Shell test requires the Cloud Shell release archive and checksum in `target/` and runs the extracted server on Linux x86_64.
 
 ## How releases work
 
-Each push to `main` runs the [package workflow](../.github/workflows/package.yml). A separate job first runs the Rust, API and Hub receiver tests, and nothing is published if one fails. GitHub Actions then builds the Linux amd64 image, bundles it with Caddy, installs the archive on a clean runner, and checks `/api/health`. After the tests pass, it publishes two formats.
+Each push to `main` runs the [package workflow](../.github/workflows/package.yml). A separate job first runs the Rust, API and Hub receiver tests, and nothing is published if one fails. GitHub Actions then builds the Linux amd64 image, bundles it with Caddy, installs the archive on a clean runner, and checks `/api/health`. It also packs the server alone for Cloud Shell. After the tests pass, it publishes two formats.
 
-- [GitHub Releases](https://github.com/mdaninas/infrastructure-dashboard-setter/releases) provides the installer, VM archive, and SHA-256 checksum.
+- [GitHub Releases](https://github.com/mdaninas/infrastructure-dashboard-setter/releases) provides the installers, the VM archive, the Cloud Shell archive, and their SHA-256 checksums.
 - [GitHub Packages](https://github.com/mdaninas/infrastructure-dashboard-setter/pkgs/container/infrastructure-dashboard-setter) provides the dashboard image at `ghcr.io/mdaninas/infrastructure-dashboard-setter:latest`. Use the `sha-<full-commit-sha>` tag to pin a build. Access depends on [registry visibility](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).

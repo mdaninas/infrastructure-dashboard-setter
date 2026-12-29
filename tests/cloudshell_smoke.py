@@ -35,12 +35,6 @@ case "$*" in
   'config get-value account --quiet') echo dev@example.com ;;
   'auth print-access-token --quiet --account=dev@example.com' | \\
   'auth print-access-token --account=dev@example.com --quiet') echo fake-access-token ;;
-  'compute instances list --quiet --project demo-project --format=json(name,zone,machineType,status,creationTimestamp,lastStartTimestamp,scheduling,disks,networkInterfaces,guestAccelerators)')
-    echo '[{"name":"old","zone":"zones/demo-a","machineType":"types/e2-medium","status":"TERMINATED","creationTimestamp":"2025-01-01","metadata":"private"},
-           {"name":"new","zone":"zones/demo-b","machineType":"types/g2-standard-8","status":"RUNNING","creationTimestamp":"2026-01-01",
-            "lastStartTimestamp":"2026-01-02T00:00:00Z","scheduling":{"maxRunDuration":{"seconds":"7200"}},
-            "disks":[{"diskSizeGb":"30","source":"private"}],
-            "networkInterfaces":[{"networkIP":"private","accessConfigs":[{"natIP":"203.0.113.9"}]}]}]' ;;
   *) exit 1 ;;
 esac
 """
@@ -169,12 +163,9 @@ class CloudShellTest(unittest.TestCase):
                                   {"Origin": f"https://{port+1}-cs-test.cloudshell.dev"},
                                   {"Sec-Fetch-Site": "same-site"}, {"Sec-Fetch-Site": "cross-site"}):
                         client.request(path, "POST", body, status=403, headers={**preview, **extra})
-                result = client.request("/api/cloud/instances?project=other-project", headers=session)
-                self.assertEqual(result["project"], "demo-project")
-                self.assertEqual([v["name"] for v in result["instances"]], ["new", "old"])
-                newest = result["instances"][0]
-                self.assertEqual((newest["max_run"], newest["disk_gb"], newest["public_ip"]), (7200, 30, True))
-                self.assertNotIn("private", str(result))
+                # The VM list asks Google directly, which this test cannot reach. The Rust tests cover the answer.
+                client.request("/api/cloud/instances?project=other-project", status=502, headers=session)
+                self.assertNotIn("compute instances list", log.read_text())
                 # Cloud Run uses the Cloud Shell account without an OAuth client.
                 auth = client.request("/api/cloud/models", headers=session)["auth"]
                 self.assertEqual((auth["source"], auth["available"]), ("gcloud", True))

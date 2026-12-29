@@ -175,7 +175,7 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
     // A proxy such as Cloud Shell Web Preview answers with a page when the dashboard is down.
     if (!error && /^\s*</.test(raw))
       error = 'Dashboard tidak merespons. Pastikan server-nya masih berjalan, lalu muat ulang halaman ini.';
-    throw new Error(error || raw.slice(0, 300) || 'HTTP ' + res.status);
+    throw Object.assign(new Error(error || raw.slice(0, 300) || 'HTTP ' + res.status), { status: res.status });
   }
   return res;
 }

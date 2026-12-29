@@ -7,9 +7,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::HashSet, process::Stdio, time::Duration};
+use std::collections::HashSet;
 
 pub mod metrics;
+
+const COMPUTE: &str = "https://compute.googleapis.com/compute/v1";
 
 #[derive(Deserialize)]
 pub struct Inventory {
@@ -43,6 +45,10 @@ fn invalid() -> AppError {
     )
 }
 
+fn no_token(message: String) -> AppError {
+    AppError(StatusCode::SERVICE_UNAVAILABLE, message)
+}
+
 fn summarize(vm: &Value) -> ApiResult<Value> {
     let last = |key: &str| {
         vm[key]
@@ -72,53 +78,9 @@ fn summarize(vm: &Value) -> ApiResult<Value> {
     }))
 }
 
-async fn from_shell(project: &str) -> ApiResult<Vec<Value>> {
-    // Project selection comes from the Cloud Shell environment.
-    let mut cmd = tokio::process::Command::new("gcloud");
-    cmd.args([
-        "compute",
-        "instances",
-        "list",
-        "--quiet",
-        "--project",
-        project,
-        "--format=json(name,zone,machineType,status,creationTimestamp,lastStartTimestamp,scheduling,disks,networkInterfaces,guestAccelerators)",
-    ])
-    .env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
-    .kill_on_drop(true)
-    .stdin(Stdio::null());
-    let output = tokio::time::timeout(Duration::from_secs(25), cmd.output())
-        .await
-        .map_err(|_| {
-            AppError(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Cloud Shell tidak merespons. Coba segarkan.".into(),
-            )
-        })?
-        .map_err(|_| {
-            AppError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "gcloud tidak tersedia di server.".into(),
-            )
-        })?;
-    if !output.status.success() {
-        return Err(AppError(
-            StatusCode::FORBIDDEN,
-            format!(
-                "Tidak dapat membaca VM di {project}. Periksa otorisasi Cloud Shell, Compute Engine API, dan izin compute.instances.list."
-            ),
-        ));
-    }
-    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).map_err(|_| invalid())?;
-    rows.iter().map(summarize).collect()
-}
-
-async fn from_compute(st: &Shared, project: &str) -> ApiResult<Vec<Value>> {
-    let access = cloud_auth::access_token(st)
-        .await
-        .map_err(|e| AppError(StatusCode::SERVICE_UNAVAILABLE, e))?;
+async fn read_all(http: &reqwest::Client, compute: &str, project: &str, access: &str) -> ApiResult<Vec<Value>> {
     let mut url = reqwest::Url::parse(&format!(
-        "https://compute.googleapis.com/compute/v1/projects/{project}/aggregated/instances"
+        "{compute}/projects/{project}/aggregated/instances"
     ))
     .map_err(|_| invalid())?;
     let mut seen = HashSet::new();
@@ -132,7 +94,7 @@ async fn from_compute(st: &Shared, project: &str) -> ApiResult<Vec<Value>> {
         if !page.is_empty() {
             url.query_pairs_mut().append_pair("pageToken", &page);
         }
-        let body = cloud_projects::google_json(st.http.get(url.clone()), &access).await?;
+        let body = cloud_projects::google_json(http.get(url.clone()), access).await?;
         if let Some(zones) = body["items"].as_object() {
             for zone in zones.values() {
                 if let Some(instances) = zone["instances"].as_array() {
@@ -170,7 +132,16 @@ pub async fn list(
                 "Aktifkan login dashboard untuk membaca VM Cloud Shell.",
             ));
         }
-        let rows = from_shell(&project).await?;
+        // Asking gcloud for the list starts a new Python process each time. Its token is cached.
+        let access = st.cloud_auth.token(None).await.map_err(no_token)?;
+        let rows = read_all(&st.http, COMPUTE, &project, &access).await.map_err(|e| {
+            if e.0 != StatusCode::FORBIDDEN {
+                return e;
+            }
+            AppError(e.0, format!(
+                "Tidak dapat membaca VM di {project}. Periksa otorisasi Cloud Shell, Compute Engine API, dan izin compute.instances.list. {}", e.1
+            ))
+        })?;
         (project, "shell", rows)
     } else {
         let project = match query.project {
@@ -184,7 +155,8 @@ pub async fn list(
                 }
             },
         };
-        let rows = from_compute(&st, &project).await?;
+        let access = cloud_auth::access_token(&st).await.map_err(no_token)?;
+        let rows = read_all(&st.http, COMPUTE, &project, &access).await?;
         (project, "compute", rows)
     };
     instances.sort_by(|a, b| b["created"].as_str().cmp(&a["created"].as_str()));
@@ -213,5 +185,28 @@ mod tests {
             "gpus":["1 nvidia-tesla-t4"]})
         );
         assert!(summarize(&json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn reads_every_page_of_the_inventory() {
+        use axum::{Router, http::HeaderMap, routing::get};
+        use std::collections::HashMap;
+        let app = Router::new().route("/projects/demo-project/aggregated/instances", get(
+            |headers: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
+                assert_eq!(headers["authorization"], "Bearer fake");
+                let vm = |name: &str| json!({"name":name,"zone":"zones/z-a","machineType":"t/e2-medium","status":"RUNNING"});
+                Json(if q.contains_key("pageToken") {
+                    json!({"items":{"zones/b":{"instances":[vm("second")]}}})
+                } else {
+                    json!({"nextPageToken":"next","items":{"zones/a":{"instances":[vm("first")]},"zones/empty":{"warning":{}}}})
+                })
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rows = read_all(&http, &base, "demo-project", "fake").await.unwrap();
+        let names: Vec<_> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["first", "second"]);
     }
 }

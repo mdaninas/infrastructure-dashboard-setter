@@ -15,7 +15,7 @@ import {
   pause,
   num
 } from '../ui.js';
-import { modelPicker, stream, applyEvent, formatted, textContent } from '../models.js';
+import { modelPicker, stream, applyEvent, formatted, liveAnswer, textContent } from '../models.js';
 
 import { fitMessages, imageData } from '../images.js';
 import { dictation, transcriptionPage } from '../speech.js';
@@ -89,25 +89,22 @@ export function clearChatDrafts() {
   } catch {}
 }
 
-function save(p, scope) {
-  const payload = JSON.parse(
-    JSON.stringify({
-      title: p.title,
-      provider_id: p.provider_id,
-      model: p.model,
-      params: p.params,
-      messages: p.messages
-    })
-  );
+// Send only the fields that changed. Messages can hold many photos.
+function save(p, scope, keys) {
+  const payload = JSON.parse(JSON.stringify(Object.fromEntries(keys.map((key) => [key, p[key]]))));
   const task = (pendingSaves.get(p.id) || Promise.resolve())
     .catch(() => {})
     .then(() => api('/conversations/' + idPath(p.id) + scope, { method: 'PUT', body: payload }));
-  pendingSaves.set(p.id, task);
+  hold(p.id, task);
+  return task;
+}
+// Opening the chat again waits until the server has the change.
+function hold(id, task) {
+  pendingSaves.set(id, task);
   const done = () => {
-    if (pendingSaves.get(p.id) === task) pendingSaves.delete(p.id);
+    if (pendingSaves.get(id) === task) pendingSaves.delete(id);
   };
   task.then(done, done);
-  return task;
 }
 function settings(params, apply) {
   const form = el('form', { class: 'stack' });
@@ -211,6 +208,8 @@ export async function chatPage(view, ctx) {
   }
   const draftKey = () => ctx.draftPrefix + (doc.id || '');
   const ownPath = (rest = '') => '/conversations/' + idPath(doc.id) + rest + scope;
+  // How many messages at the start of the chat the server has in the same form.
+  let stored = doc.messages.length;
   let controller,
     answering = false, // The server has started an answer and finishes it without this page.
     stopping = false,
@@ -510,31 +509,28 @@ export async function chatPage(view, ctx) {
           : value;
         const kept = [...doc.messages.slice(0, i), { ...m, content }];
         await prepare(kept);
+        stored = Math.min(stored, i);
         doc.messages = kept;
         modal.close();
         await generate();
       });
     };
   }
-  async function persist() {
-    if (doc.id) return save(doc, scope);
+  async function create() {
     const created = await api('/conversations' + scope, { method: 'POST', body: doc });
     doc.id = created.id;
+    stored = doc.messages.length;
     if (!ctx.signal.aborted) {
       discardChatDraft(ctx.draftPrefix);
       rememberDraft();
     }
     ctx.rememberChat(doc.id);
-    await ctx.refreshHistory();
+    guarded(ctx.refreshHistory);
   }
   async function generate() {
     const target = targetModel();
     Object.assign(doc, target);
     if (!vm) store.set('model', target);
-    const history = (singleInput ? doc.messages.slice(-1) : doc.messages)
-      .filter((m) => m.role === 'user' || (m.role === 'assistant' && textContent(m.content)))
-      .map(({ role, content }) => ({ role, content }));
-    if (doc.params.system) history.unshift({ role: 'system', content: doc.params.system });
     const message = { role: 'assistant', content: '', reasoning: '', model: target.model };
     controller = new AbortController();
     const local = controller;
@@ -546,11 +542,15 @@ export async function chatPage(view, ctx) {
     setBusy(true);
     replaceMessages();
     try {
-      await persist();
+      if (!doc.id) await create();
+      // A change of title or parameters may still be on its way.
+      else await pendingSaves.get(doc.id)?.catch(() => {});
       if (local.signal.aborted) return;
+      stored = Math.min(stored, doc.messages.length);
+      const turn = { keep: stored, add: doc.messages.slice(stored), last_only: singleInput };
       const update = showAnswer(message);
       await stream(
-        { ...target, messages: history, params: doc.params, ref_id: doc.id },
+        { ...target, turn, params: doc.params, ref_id: doc.id },
         local.signal,
         (ev) => {
           applyEvent(message, ev);
@@ -560,15 +560,20 @@ export async function chatPage(view, ctx) {
             if (stopping) guarded(stopAnswer);
           }
           update();
-        }, scope
+        }, scope, (sent) => hold(doc.id, sent.catch(() => {}))
       );
+      stored = doc.messages.length;
     } catch (err) {
       if (ctx.signal.aborted) return;
       // The connection can drop while the server still has the answer.
       if (answering && !finished && (await rejoin())) return;
       if (!doc.messages.includes(message)) doc.messages.push(message);
       message.error = err.name === 'AbortError' ? 'Respons dihentikan.' : err.message;
-      if (doc.id) await save(doc, scope).catch((e) => notify(e.message, true));
+      // After a conflict another tab has the newer messages, so do not replace them.
+      if (doc.id && err.status !== 409) {
+        await save(doc, scope, ['provider_id', 'model', 'params', 'messages'])
+          .then(() => { stored = doc.messages.length; }, (e) => notify(e.message, true));
+      }
     } finally {
       ctx.signal.removeEventListener('abort', leave);
       settle();
@@ -580,7 +585,7 @@ export async function chatPage(view, ctx) {
     input.readOnly = true;
     updateSend();
     try {
-      await fitMessages(messages);
+      stored = Math.min(stored, await fitMessages(messages));
     } finally {
       loadingImages--;
       input.readOnly = false;
@@ -591,17 +596,27 @@ export async function chatPage(view, ctx) {
   function showAnswer(message) {
     doc.messages.push(message);
     const row = messageNode(message, doc.messages.length - 1);
+    const live = liveAnswer(message);
+    row.querySelector('.response').replaceWith(live.node);
     stage.append(row);
     stage.scrollTop = stage.scrollHeight;
-    let raf;
+    let waiting = false;
+    const draw = () => {
+      waiting = false;
+      if (!row.isConnected) return;
+      const start = performance.now();
+      const nearBottom = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
+      live.update();
+      if (nearBottom) stage.scrollTop = stage.scrollHeight;
+      // A long code block or a slow phone gets fewer redraws, so the page stays responsive.
+      rest = Math.min(1000, (performance.now() - start) * 3);
+    };
+    let rest = 0;
     return () => {
-      raf ||= requestAnimationFrame(() => {
-        raf = 0;
-        if (!row.isConnected) return;
-        const nearBottom = stage.scrollHeight - stage.scrollTop - stage.clientHeight < 80;
-        row.querySelector('.response')?.replaceWith(formatted(message));
-        if (nearBottom) stage.scrollTop = stage.scrollHeight;
-      });
+      if (waiting) return;
+      waiting = true;
+      if (rest < 16) requestAnimationFrame(draw);
+      else setTimeout(() => requestAnimationFrame(draw), rest);
     };
   }
   function settle() {
@@ -636,6 +651,7 @@ export async function chatPage(view, ctx) {
         if (!state.answering) {
           const { messages } = await api(ownPath(), { signal });
           doc.messages = messages;
+          stored = messages.length;
           return;
         }
         failures = 0;
@@ -656,6 +672,7 @@ export async function chatPage(view, ctx) {
         const latest = await api(ownPath(), { signal });
         if (!latest.answering && latest.messages.at(-1)?.role !== 'assistant') return false;
         doc.messages = latest.messages;
+        stored = latest.messages.length;
         if (latest.answering) await follow(latest.answering);
         return true;
       } catch {
@@ -699,7 +716,7 @@ export async function chatPage(view, ctx) {
     () =>
       settings(doc.params, async (data) => {
         doc.params = data;
-        if (doc.id) await save(doc, scope);
+        if (doc.id) await save(doc, scope, ['params']);
         notify('Parameter disimpan.');
       }),
     'chat-settings'
@@ -757,7 +774,7 @@ export async function chatPage(view, ctx) {
       e.preventDefault();
       guarded(async () => {
         doc.title = title.value.trim() || 'Percakapan';
-        if (doc.id) await save(doc, scope);
+        if (doc.id) await save(doc, scope, ['title']);
         await ctx.refreshHistory();
         modal.close();
       });

@@ -31,5 +31,17 @@ images=$(APP_PASSWORD=verify docker compose --env-file "$dir/.env.example" -f "$
     { echo "Daftar image di paket tidak cocok." >&2; exit 1; }
 docker image save --output "$dir/images.tar" "$image" "$proxy"
 tar -C "$stage" -czf "$out" llm-dashboard
-(cd target && sha256sum "${out##*/}" > "${out##*/}.sha256")
-echo "Paket siap di $out"
+
+# Cloud Shell menjalankan server tanpa Docker, jadi cukup mengunduh binary-nya.
+shell_out=target/llm-dashboard-cloudshell-amd64.tar.gz
+mkdir "$stage/shell"
+container=$(docker create "$image")
+docker cp "$container:/usr/local/bin/llm-dashboard" "$stage/shell/llm-dashboard"
+docker rm "$container" >/dev/null
+printf '%s\n' "${image##*:sha-}" > "$stage/shell/revision"
+tar -C "$stage/shell" -czf "$shell_out" llm-dashboard revision
+
+for file in "$out" "$shell_out"; do
+    (cd target && sha256sum "${file##*/}" > "${file##*/}.sha256")
+    echo "Paket siap di $file"
+done

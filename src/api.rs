@@ -362,7 +362,10 @@ fn empty_object() -> Value {
 struct Chat {
     provider_id: String,
     model: String,
+    /// The whole prompt. Left out when `turn` continues a saved conversation.
+    #[serde(default)]
     messages: Vec<Value>,
+    turn: Option<history::Turn>,
     #[serde(default = "empty_object")]
     params: Value,
     ref_id: Option<String>,
@@ -415,12 +418,17 @@ async fn chat(
     }
     let p = provider(&st, &body.provider_id)?;
     p.check_model(&body.model)?;
-    if body.model.trim().is_empty() || body.messages.is_empty() {
+    let turn = body.turn;
+    if turn.is_some() && saved.is_none() {
+        return Err(not_found("Percakapan tidak ditemukan"));
+    }
+    if body.model.trim().is_empty() || (body.messages.is_empty() && turn.is_none()) {
         return Err(bad("Model dan pesan wajib diisi"));
     }
     if body
         .messages
         .iter()
+        .chain(turn.iter().flat_map(|t| &t.add))
         .any(|m| !m["role"].is_string() || !(m["content"].is_string() || m["content"].is_array()))
     {
         return Err(bad("Pesan memerlukan role dan content"));
@@ -430,10 +438,15 @@ async fn chat(
         Some(id) => Some(st.answers.begin(&id, &p.id, &body.model)?),
         None => None,
     };
+    // After the ticket, so an answer in progress keeps its question.
+    let messages = match (turn, &body.ref_id) {
+        (Some(turn), Some(id)) => history::take_turn(&st.db, id, &p.id, &body.model, &body.params, turn)?,
+        _ => body.messages,
+    };
     let (browser, watching) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-        let messages = Value::Array(body.messages);
+        let messages = Value::Array(messages);
         let model = providers::stream_chat(&st, &p, &body.model, &messages, &body.params, tx);
         let watch = async {
             if let Some(ticket) = ticket {

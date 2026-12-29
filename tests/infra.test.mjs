@@ -6,6 +6,7 @@ import { apiExamples, contextOf, idleText, limitText, recommend, runningCost, st
 import { sshCommand } from '../static/js/pages/native.js';
 import { restoreBody, restoreSummary } from '../static/js/pages/backup.js';
 import { fitMessages, fitSize } from '../static/js/images.js';
+import { settledLength } from '../static/js/models.js';
 import { releaseText } from '../static/js/pages/release.js';
 import { zoneChoices } from '../static/js/pages/compute.js';
 import { canRequestBoth, quotaReason, quotaWarning, requestTarget, syncRequest } from '../static/js/pages/gpu-quota.js';
@@ -353,4 +354,22 @@ test('a VM without stock lists zones with prices, and a release tells when it is
   assert.match(releaseText({ current: 'vm-2-1', latest: 'vm-2-1' }), /versi terbaru/);
   assert.match(releaseText({ current: 'vm-2-1', latest: null }), /belum bisa diperiksa/);
   assert.match(releaseText({ current: null }), /pengembangan/);
+});
+test('a photo from an older release is uploaded again only when it was reduced', async () => {
+  const photo = size => ({ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(size) } }] });
+  const chat = () => [photo(400), photo(2 ** 21), { role: 'assistant', content: 'ok' }];
+  assert.equal(await fitMessages(chat(), async () => 'reduced'), 1);
+  assert.equal(await fitMessages(chat(), async () => { throw new Error('unreadable'); }), 3);
+});
+test('a growing answer is cut only where the earlier text can no longer change', () => {
+  const cut = text => text.slice(0, settledLength(text));
+  assert.equal(cut('Satu\n\nDua\n'), 'Satu\n\n');
+  assert.equal(cut('Satu\n\nDua'), '');
+  assert.equal(cut('Satu\n\n**Dua**\n'), 'Satu\n\n');
+  assert.equal(cut('```py\na = 1\n\nb = 2\n'), '');
+  assert.equal(cut('```py\na = 1\n\nb = 2\n```\n\nLanjut\n'), '```py\na = 1\n\nb = 2\n```\n\n');
+  assert.equal(cut('````\n```\n\nx\n'), '');
+  for (const next of ['2. dua', '- dua', '* dua', '> dua', '   isi']) assert.equal(cut('1. satu\n\n' + next + '\n'), '');
+  const text = 'A\n\nB\n\nC\n';
+  assert.equal(settledLength(text, settledLength('A\n\nB\n')), 6);
 });

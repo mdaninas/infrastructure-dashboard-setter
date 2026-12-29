@@ -4,7 +4,6 @@
 import argparse
 import getpass
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -16,8 +15,8 @@ import tempfile
 
 
 RELEASE = "https://github.com/mdaninas/infrastructure-dashboard-setter/releases/latest/download"
-PACKAGE = "llm-dashboard-linux-amd64.tar.gz"
-IMAGE = "ghcr.io/mdaninas/infrastructure-dashboard-setter:sha-"
+# Only the server. The VM archive also holds the container images.
+PACKAGE = "llm-dashboard-cloudshell-amd64.tar.gz"
 
 
 def download(name, target):
@@ -50,22 +49,11 @@ def install(folder):
         if checksum.read_text().strip() != f"{digest.hexdigest()}  {PACKAGE}":
             raise ValueError("Release checksum mismatch. Retry the download.")
 
-        # Read only the application binary from the Docker image in the VM release.
-        with tarfile.open(package) as bundle:
-            copy_member(bundle, "llm-dashboard/images.tar", stage / "images.tar")
         binary = stage / "llm-dashboard"
-        with tarfile.open(stage / "images.tar") as images:
-            manifest = json.load(images.extractfile("manifest.json"))
-            app, = [item for item in manifest
-                    if any(tag.startswith(IMAGE) for tag in item.get("RepoTags") or [])]
-            revision = next(tag[len(IMAGE):] for tag in app["RepoTags"] if tag.startswith(IMAGE))
-            for layer in reversed(app["Layers"]):
-                with images.extractfile(layer) as stream, tarfile.open(fileobj=stream) as fs:
-                    if "usr/local/bin/llm-dashboard" in fs.getnames():
-                        copy_member(fs, "usr/local/bin/llm-dashboard", binary)
-                        break
-            else:
-                raise ValueError("Dashboard binary missing from the release.")
+        with tarfile.open(package) as bundle:
+            copy_member(bundle, "llm-dashboard", binary)
+            copy_member(bundle, "revision", stage / "revision")
+        revision = (stage / "revision").read_text().strip()
         binary.chmod(0o700)
         binary.replace(folder / binary.name)
         print(f"Installed dashboard commit {revision[:12]}.", flush=True)
